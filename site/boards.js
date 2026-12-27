@@ -703,6 +703,60 @@ export const BOARDS = {
         idcode: 0x410,
         strict_cm3: true,
     },
+    maple_mini: {
+        svd: 'stm32f103cb.svd',
+        flash_size: 0x20000,
+        ram_size: 0x5000,
+        maxClockMHz: 72,
+        label: 'LeafLabs Maple Mini F103CB (128K/20K)',
+        idcode: 0x410,
+        strict_cm3: true,
+    },
+    nucleo_f103rb: {
+        svd: 'stm32f103cb.svd',
+        flash_size: 0x20000,
+        ram_size: 0x5000,
+        maxClockMHz: 72,
+        label: 'NUCLEO-F103RB (128K/20K)',
+        idcode: 0x410,
+        strict_cm3: true,
+    },
+    stm32f103rc: {
+        svd: 'stm32f103cb.svd',
+        flash_size: 0x40000,
+        ram_size: 0xC000,
+        maxClockMHz: 72,
+        label: 'STM32F103RC (256K/48K)',
+        idcode: 0x414,
+        strict_cm3: true,
+    },
+    gd32f103c8: {
+        svd: 'stm32f103cb.svd',
+        flash_size: 0x10000,
+        ram_size: 0x5000,
+        maxClockMHz: 108,
+        label: 'GD32F103C8 (64K/20K)',
+        idcode: 0x410,
+        strict_cm3: true,
+    },
+    gd32f103cb: {
+        svd: 'stm32f103cb.svd',
+        flash_size: 0x20000,
+        ram_size: 0x5000,
+        maxClockMHz: 108,
+        label: 'GD32F103CB (128K/20K)',
+        idcode: 0x410,
+        strict_cm3: true,
+    },
+    gd32f103rb: {
+        svd: 'stm32f103cb.svd',
+        flash_size: 0x20000,
+        ram_size: 0x5000,
+        maxClockMHz: 108,
+        label: 'GD32F103RB (128K/20K)',
+        idcode: 0x410,
+        strict_cm3: true,
+    },
     // STM32F427ZG (generic ZGTx class): Cortex-M4F @180 MHz, 1M
     // flash / 192K SRAM + 64K CCM. Sizes from Arduino core 2.12.0
     // boards.txt GENERIC_F427ZGTX (1048576/196608). SVD
@@ -981,6 +1035,12 @@ export const BOARD_LED = {
     stm32c031: { bank: 0, pin: 5, label: 'PA5' },
     // Blue Pill C8 clone: PC13 as on stm32f103cb above.
     stm32f103c8: { bank: 2, pin: 13, label: 'PC13' },
+    maple_mini: { bank: 1, pin: 1, label: 'PB1' },
+    nucleo_f103rb: { bank: 0, pin: 5, label: 'PA5' },
+    stm32f103rc: { bank: 2, pin: 13, label: 'PC13' },
+    gd32f103c8: { bank: 2, pin: 13, label: 'PC13' },
+    gd32f103cb: { bank: 2, pin: 13, label: 'PC13' },
+    gd32f103rb: { bank: 2, pin: 13, label: 'PC13' },
     // Generic F427ZG has no LED_BUILTIN; PA6 follows the F405RG
     // convention (the fam blinky proof toggles PA5).
     stm32f427zg: { bank: 0, pin: 6, label: 'PA6' },
