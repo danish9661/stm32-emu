@@ -10,6 +10,7 @@ pub const FRAMING_NRF24: u8 = 1; // nRF24L01+: cmd byte, STATUS-first
 pub const FRAMING_RAMTRON: u8 = 2; // FM25V FRAM: cmd byte + 24-bit addr, RDID 0x9F
 pub const FRAMING_BMI270: u8 = 3; // Bosch BMI270: addr bit7=read + 1 dummy turnaround byte before read data
 pub const FRAMING_LSM6DSM: u8 = 4; // ST LSM6DSM: addr bit7=read, bit6=MS auto-increment, bits5:0 addr; CTRL3 SW_RESET self-clears
+pub const FRAMING_ST25R3916: u8 = 5; // ST ST25R3916: 0xFB Space B prefix, 0xC0..=0xFF direct cmds, 0x40|addr read, 0x00|addr write
 
 /// FM25V10-profile RDID response (9 bytes after cmd 0x9F). Bytes [7..8]
 /// are the match key ArduPilot's AP_RAMTRON checks for its 128KB /
@@ -133,6 +134,9 @@ pub struct SpiRegFile {
     /// Bit6 (MS) of the active address byte: auto-increment enable.
     /// Unlike MFRC framing the pointer advances only when MS=1.
     lsm_ms: bool,
+    // ── ST25R3916 mode state ───────────────────────────────────────────
+    /// Space B prefix (0xFB) active for the next register access.
+    st25r_space_b: bool,
 }
 
 impl SpiRegFile {
@@ -184,6 +188,7 @@ impl SpiRegFile {
             ram_rdid: RAMTRON_RDID,
             bmi_dummy: false,
             lsm_ms: false,
+            st25r_space_b: false,
         }
     }
 
@@ -400,6 +405,62 @@ impl SpiRegFile {
 
     pub fn is_lsm6dsm(&self) -> bool {
         self.config.framing == FRAMING_LSM6DSM
+    }
+
+    pub fn is_st25r3916(&self) -> bool {
+        self.config.framing == FRAMING_ST25R3916
+    }
+
+    fn st25r_write(&mut self, v: u8) {
+        let len = self.regs.len().max(1);
+        if self.addr_phase {
+            if v == 0xFB {
+                self.st25r_space_b = true;
+                self.reply.push_back(0x00);
+                return;
+            }
+            if v & 0xC0 == 0xC0 {
+                // Direct command: 0xC1 SET_DEFAULT restores initial Space A regs,
+                // 0xC2 STOP_ALL clears IRQ registers 0x1A..=0x1D.
+                if v == 0xC1 {
+                    let n = self.config.init.len().min(len);
+                    self.regs[..n].copy_from_slice(&self.config.init[..n]);
+                    if n < len {
+                        self.regs[n..].fill(0);
+                    }
+                } else if v == 0xC2 {
+                    for r in 0x1A..=0x1D {
+                        if r < len { self.regs[r] = 0; }
+                    }
+                }
+                self.st25r_space_b = false;
+                self.reply.push_back(0x00);
+                return;
+            }
+            self.is_read = v & 0x40 != 0;
+            let base = if self.st25r_space_b && len >= 128 { 64 } else { 0 };
+            self.ptr = (base + (v & 0x3F) as usize) % len;
+            self.addr_phase = false;
+            self.reply.push_back(self.config.status);
+        } else if self.is_read {
+            let idx = self.ptr % len;
+            let b = self.regs[idx];
+            // Space A IRQ registers 0x1A..=0x1D are clear-on-read.
+            if !self.st25r_space_b && (0x1A..=0x1D).contains(&idx) {
+                self.regs[idx] = 0;
+            }
+            let base = if self.st25r_space_b && len >= 128 { 64 } else { 0 };
+            self.ptr = base + ((self.ptr - base + 1) & 0x3F);
+            self.reply.push_back(b);
+        } else {
+            let idx = self.ptr % len;
+            if self.ro_mask.get(idx).copied().unwrap_or(0) == 0 {
+                self.regs[idx] = v;
+            }
+            let base = if self.st25r_space_b && len >= 128 { 64 } else { 0 };
+            self.ptr = base + ((self.ptr - base + 1) & 0x3F);
+            self.reply.push_back(0x00);
+        }
     }
 
     /// Queue an RX payload on `pipe` (0-5): the next R_RX_PAYLOAD pops
@@ -641,6 +702,10 @@ impl ExtDevice<(), u8> for SpiRegFile {
             self.ramtron_write(v);
             return;
         }
+        if self.is_st25r3916() {
+            self.st25r_write(v);
+            return;
+        }
         if self.addr_phase {
             self.is_read = v & 0x80 != 0;
             if self.is_lsm6dsm() {
@@ -728,6 +793,7 @@ impl ExtDevice<(), u8> for SpiRegFile {
             // Transfer over: next CS assertion starts at the address byte.
             self.addr_phase = true;
             self.bmi_dummy = false;
+            self.st25r_space_b = false;
             self.reply.clear();
         }
     }
@@ -1382,5 +1448,31 @@ mod tests {
         assert_eq!(xfer(&mut dev, &sys, &[0x05, 0x00]), vec![0xFF, 0x00]);
         let _ = xfer(&mut dev, &sys, &[0x01, 0x0C]);
         assert_eq!(xfer(&mut dev, &sys, &[0x05, 0x00]), vec![0xFF, 0x0C]);
+    }
+
+    #[test]
+    fn st25r3916_bit6_read_space_b_and_direct_cmds() {
+        let mut init = vec![0u8; 128];
+        init[0x03] = 0x08; // MODE
+        init[0x1A] = 0x08; // IRQ_MAIN
+        init[0x3F] = 0x2A; // IC_IDENTITY (ST25R3916)
+        let mut dev = SpiRegFile::new(SpiRegFileConfig {
+            peripheral: "SPI1".into(), cs: None, size: 128,
+            init, status: 0x00, framing: FRAMING_ST25R3916, ro_mask: vec![],
+        });
+        let sys = test_dummy_system();
+        // Read IC_IDENTITY (0x40 | 0x3F = 0x7F)
+        assert_eq!(xfer(&mut dev, &sys, &[0x7F, 0x00])[1], 0x2A);
+        // IRQ_MAIN clear-on-read
+        assert_eq!(xfer(&mut dev, &sys, &[0x5A, 0x00])[1], 0x08);
+        assert_eq!(xfer(&mut dev, &sys, &[0x5A, 0x00])[1], 0x00);
+        // Space B write/read (0xFB prefix)
+        let _ = xfer(&mut dev, &sys, &[0xFB, 0x05, 0x99]);
+        assert_eq!(xfer(&mut dev, &sys, &[0xFB, 0x45, 0x00])[2], 0x99);
+        // Direct command SET_DEFAULT (0xC1) restores MODE/IC_IDENTITY
+        let _ = xfer(&mut dev, &sys, &[0x03, 0x00]);
+        assert_eq!(xfer(&mut dev, &sys, &[0x43, 0x00])[1], 0x00);
+        let _ = xfer(&mut dev, &sys, &[0xC1]);
+        assert_eq!(xfer(&mut dev, &sys, &[0x43, 0x00])[1], 0x08);
     }
 }

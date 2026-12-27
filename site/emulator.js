@@ -643,7 +643,8 @@ export async function createEmulator(opts) {
                 const framing = cfg.framing === 'nrf24' || cfg.framing === 1 ? 1
                     : (cfg.framing === 'ramtron' || cfg.framing === 2 ? 2
                     : (cfg.framing === 'bmi270' || cfg.framing === 3 ? 3
-                    : (cfg.framing === 'lsm6dsm' || cfg.framing === 4 ? 4 : 0)));
+                    : (cfg.framing === 'lsm6dsm' || cfg.framing === 4 ? 4
+                    : (cfg.framing === 'st25r3916' || cfg.framing === 5 ? 5 : 0))));
                 const roMask = cfg.ro ? new Uint8Array(cfg.ro) : null;
                 if ((cfg.addrLen || cfg.rdid) && typeof add_spi_ramtron === 'function') {
                     // Explicit FM25V part profile (addrLen + 9 RDID bytes,
