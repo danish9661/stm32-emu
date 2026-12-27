@@ -678,6 +678,14 @@ impl Wb55BleCore {
                 TL_BLEEVT_PKT_TYPE => {
                     let evt_code = frame[1];
                     let payload = &frame[3..];
+                    // The native Core2 controller already emits CMD_COMPLETE / CMD_STATUS
+                    // locally for every command Core1 sends. Dropping those from external
+                    // H4 RX prevents room peers / bridges from injecting duplicate or
+                    // truncated responses that corrupt HciCmdEventQueue.
+                    if evt_code == HCI_EVT_CMD_COMPLETE || evt_code == HCI_EVT_CMD_STATUS {
+                        any_ok = true;
+                        continue;
+                    }
                     let mut is_adv = false;
                     if evt_code == HCI_EVT_LE_META && !payload.is_empty() {
                         if payload[0] == 0x02 && payload.len() >= 10 {
@@ -1079,6 +1087,14 @@ mod tests {
         assert!(core.push_h4_rx(&mut bus, &coalesced));
         assert_eq!(core.adv_reports, 1);
         assert_eq!(core.acl_rx, 1);
+
+        // 8. External CMD_COMPLETE / CMD_STATUS from room peers are ignored (not raised on IPCC)
+        bus.raised.clear();
+        let dup_cc = vec![0x04, 0x0e, 0x04, 0x01, 0x04, 0xfd, 0x00];
+        let dup_cs = vec![0x04, 0x0f, 0x04, 0x00, 0x01, 0x0d, 0x20];
+        assert!(core.push_h4_rx(&mut bus, &dup_cc));
+        assert!(core.push_h4_rx(&mut bus, &dup_cs));
+        assert!(bus.raised.is_empty());
     }
 
     #[test]
