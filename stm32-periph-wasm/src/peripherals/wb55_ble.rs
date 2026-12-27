@@ -604,7 +604,10 @@ impl Wb55BleCore {
     }
 
     fn push_raw_ble_packet(&mut self, bus: &mut dyn Wb55Bus, pkt: &[u8], prefer_cs: bool) -> bool {
-        if (bus.ipcc_status() & (1 << 16)) == 0 {
+        let st = bus.ipcc_status();
+        // Require RXOIE (bit 16), BLE RX channel unmasked (bit 24), and channel idle (bit 8 clear)
+        // so we never overwrite cs_buf or mutate evt_queue while Core1 is still draining it.
+        if (st & (1 << 16)) == 0 || (st & (1 << 24)) == 0 || (st & (1 << 8)) != 0 {
             return false;
         }
         let ble_table = bus.read32(MB_REF_TABLE_ADDR + 0x04);
@@ -951,7 +954,7 @@ mod tests {
             Self {
                 sram: vec![0u8; 0x10000],
                 regs: HashMap::new(),
-                ipcc_st: (1 << 16) | (1 << 25),
+                ipcc_st: (1 << 16) | (1 << 24) | (1 << 25),
                 pending_tx: 0,
                 raised: Vec::new(),
                 cleared: Vec::new(),
