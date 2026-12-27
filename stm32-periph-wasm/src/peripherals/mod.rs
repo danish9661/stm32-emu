@@ -46,6 +46,7 @@ pub mod usb_wb;
 pub mod dma2d;
 pub mod ipcc;
 pub mod wb55_ble;
+pub mod subghz_spi;
 pub mod flipper_peers;
 pub mod cec;
 pub mod spdifrx;
