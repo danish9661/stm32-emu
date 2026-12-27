@@ -2715,6 +2715,9 @@ impl Cpu {
             if self.sleeping {
                 break;
             }
+            if done > 0 && crate::peripherals::ipcc::host_yield_pending() {
+                break;
+            }
             // Debug halt (host-set between steps, or set by a
             // breakpoint/watchpoint inside the loop — those break
             // directly): a halted core runs nothing. Checked at slice

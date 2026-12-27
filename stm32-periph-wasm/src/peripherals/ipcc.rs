@@ -21,8 +21,24 @@
 //! no SVD IRQ number to pend to, so its enable/mask state is stored
 //! but pends nothing (documented gap, not an invented vector).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use crate::system::System;
 use super::Peripheral;
+
+static HOST_BLE_ENABLED: AtomicBool = AtomicBool::new(false);
+static HOST_TX_YIELD: AtomicBool = AtomicBool::new(false);
+
+pub fn set_host_ble(enabled: bool) {
+    HOST_BLE_ENABLED.store(enabled, Ordering::Relaxed);
+    if !enabled {
+        HOST_TX_YIELD.store(false, Ordering::Relaxed);
+    }
+}
+
+#[inline(always)]
+pub fn host_yield_pending() -> bool {
+    HOST_TX_YIELD.load(Ordering::Relaxed)
+}
 
 /// IPCC CPU1 receive-occupied IRQ (SVD `IPCC_C1_RX_IT`).
 pub const IPCC_C1_RX_IRQ: i32 = 44;
@@ -45,6 +61,9 @@ pub struct Ipcc {
     c1_to_c2: u32,
     /// Channel flags CPU2 -> CPU1 (C2TOC1SR bits 0..5).
     c2_to_c1: u32,
+    /// Edge-latched bitmask of C1->C2 channel rings not yet consumed by a host
+    /// coprocessor peer (e.g. WB55 virtual BLE / SHCI responder over WebSocket).
+    host_c1_tx_pending: u32,
 }
 
 impl Default for Ipcc {
@@ -56,6 +75,7 @@ impl Default for Ipcc {
             c2mr: 0xFFFF_FFFF,
             c1_to_c2: 0,
             c2_to_c1: 0,
+            host_c1_tx_pending: 0,
         }
     }
 }
@@ -63,6 +83,37 @@ impl Default for Ipcc {
 impl Ipcc {
     pub fn new(name: &str) -> Option<Box<dyn Peripheral>> {
         if name == "IPCC" { Some(Box::new(Self::default())) } else { None }
+    }
+
+    /// Return & clear the bitmask of C1->C2 channels newly rung since last call.
+    pub fn take_c1_tx(&mut self) -> u32 {
+        let m = self.host_c1_tx_pending & CH_MASK;
+        self.host_c1_tx_pending = 0;
+        HOST_TX_YIELD.store(false, Ordering::Relaxed);
+        m
+    }
+
+    /// Host-emulated Core2 raises C2->C1 channel flags (`C2TOC1SR`) and re-evaluates IRQ44.
+    pub fn host_c2_raise(&mut self, sys: &System, ch_mask: u32) {
+        self.c2_to_c1 |= ch_mask & CH_MASK;
+        self.evaluate(sys);
+    }
+
+    /// Host-emulated Core2 clears C1->C2 channel flags (`C1TO2SR`) and re-evaluates IRQ45.
+    pub fn host_c2_clear(&mut self, sys: &System, ch_mask: u32) {
+        self.c1_to_c2 &= !(ch_mask & CH_MASK);
+        self.evaluate(sys);
+    }
+
+    /// Snapshot: bits 0..5 = c1_to_c2, bits 8..13 = c2_to_c1,
+    /// bit 16 = C1CR.RXOIE, bit 17 = C1CR.TXFIE,
+    /// bits 24..29 = C1 RX unmasked channels (!C1MR & 0x3F).
+    pub fn host_status(&self) -> u32 {
+        (self.c1_to_c2 & CH_MASK)
+            | ((self.c2_to_c1 & CH_MASK) << 8)
+            | ((self.c1cr & 1) << 16)
+            | (((self.c1cr >> 16) & 1) << 17)
+            | ((!self.c1mr & CH_MASK) << 24)
     }
 
     /// Level-evaluate the three SVD-documented IRQ lines from the
@@ -127,7 +178,12 @@ impl Peripheral for Ipcc {
             0x08 => {
                 // C1SCR: bits 16..21 set C1->C2 flags, bits 0..5 clear
                 // C2->C1 flags (the receiver clears what it consumed).
-                self.c1_to_c2 |= (value >> 16) & CH_MASK;
+                let set = (value >> 16) & CH_MASK;
+                self.c1_to_c2 |= set;
+                self.host_c1_tx_pending |= set;
+                if set != 0 && HOST_BLE_ENABLED.load(Ordering::Relaxed) {
+                    HOST_TX_YIELD.store(true, Ordering::Relaxed);
+                }
                 self.c2_to_c1 &= !(value & CH_MASK);
             }
             0x10 => self.c2cr = value & CR_MASK,
@@ -279,5 +335,26 @@ mod tests {
         assert!(Ipcc::new("IPCC").is_some());
         assert!(Ipcc::new("IPCC1").is_none(), "exact-name claim, no prefix swallow");
         assert!(Ipcc::new("HSEM").is_none());
+    }
+
+    #[test]
+    fn host_ble_hooks_take_tx_raise_and_clear() {
+        let sys = crate::system::test_dummy_system();
+        let mut boxed = Ipcc::new("IPCC").unwrap();
+        boxed.write(&sys, 0x00, 1 | (1 << 16)); // RXOIE | TXFIE
+        let mr1 = boxed.read(&sys, 0x04) & !((1 << 0) | (1 << 1) | (1 << 16));
+        boxed.write(&sys, 0x04, mr1); // unmask C1 RX ch1/ch2 + C1 TX ch1
+        boxed.write(&sys, 0x08, 1 << 16); // C1SCR.CH1S
+        let ipcc = boxed.as_any_mut().downcast_mut::<Ipcc>().unwrap();
+        assert_eq!(ipcc.take_c1_tx(), 1);
+        assert_eq!(ipcc.take_c1_tx(), 0);
+        // Host Core2 answers on ch2 -> pends C1 RX IRQ44.
+        ipcc.host_c2_raise(&sys, 1 << 1);
+        assert_eq!(ipcc.host_status() & (1 << 9), 1 << 9);
+        assert!(sys.p.nvic.borrow().irq_pending(IPCC_C1_RX_IRQ));
+        // Host Core2 clears ch1 -> pends C1 TX free IRQ45.
+        ipcc.host_c2_clear(&sys, 1 << 0);
+        assert_eq!(ipcc.host_status() & 1, 0);
+        assert!(sys.p.nvic.borrow().irq_pending(IPCC_C1_TX_IRQ));
     }
 }

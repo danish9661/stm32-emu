@@ -489,6 +489,30 @@ export class WasmCpu {
     trace_start(): void;
     trace_stop(): void;
     wake(): void;
+    /**
+     * Enable/disable the native Rust STM32WB55 virtual Core2 BLE coprocessor.
+     */
+    wb55_ble_enable(enabled: boolean): void;
+    /**
+     * Inject one or more coalesced raw H4 packets (gateway / Bumble / ble-air / real HCI).
+     */
+    wb55_ble_push_h4_rx(data: Uint8Array): boolean;
+    /**
+     * Packed native WB55 BLE status word.
+     */
+    wb55_ble_status(): number;
+    /**
+     * Run one poll cycle of the native Rust WB55 BLE coprocessor over SRAM2A + IPCC.
+     */
+    wb55_ble_step(): number;
+    /**
+     * Run one poll cycle with caller wall-clock timestamp (ms) for SHCI_C2_REINIT timing.
+     */
+    wb55_ble_step_at(now_ms: number): number;
+    /**
+     * Drain one outbound raw H4 packet produced by the native WB55 BLE coprocessor.
+     */
+    wb55_ble_take_h4_tx(): Uint8Array;
     write32(addr: number, v: number): void;
     write8(addr: number, v: number): void;
 }
@@ -1096,6 +1120,26 @@ export function flash_take_erase(): Uint32Array;
 export function flash_take_program(): Uint32Array;
 
 /**
+ * Read `count` bytes starting at `start_reg` from the engine-owned BQ27220 fuel gauge model.
+ */
+export function flipper_bq27220_read(start_reg: number, count: number): Uint8Array;
+
+/**
+ * Reset the engine-owned stateful BQ27220 fuel gauge model @0x55.
+ */
+export function flipper_bq27220_reset(): void;
+
+/**
+ * Write bytes starting at `start_reg` into the engine-owned BQ27220 fuel gauge model.
+ */
+export function flipper_bq27220_write(start_reg: number, bytes: Uint8Array): void;
+
+/**
+ * Patch Flipper Zero `furi_hal_crypto_enclave_verify_key` in memory when Core2 crypto is absent.
+ */
+export function flipper_patch_crypto_verify(data: Uint8Array): boolean;
+
+/**
  * Harness = the NAND flash array: bind an erased (0xFF) backing array of
  * `size` bytes to FSMC bank `bank` (0-3). Untapped data accesses go to
  * this array (program clears bits, reads return stored bytes).
@@ -1325,6 +1369,31 @@ export function init_svd_chip(svd_xml: string, chip: string): void;
  * to compare TB-on vs TB-off cycle deltas at LATENCY>0.
  */
 export function instruction_count(): bigint;
+
+/**
+ * Clear C1->C2 IPCC channel flags (bits 0..5) from a host coprocessor and re-evaluate IRQ45.
+ */
+export function ipcc_c2_clear(ch_mask: number): void;
+
+/**
+ * Raise C2->C1 IPCC channel flags (bits 0..5) from a host coprocessor and re-evaluate IRQ44.
+ */
+export function ipcc_c2_raise(ch_mask: number): void;
+
+/**
+ * Enable/disable early yield from `Cpu::run` when CPU1 rings an IPCC C1->C2 channel.
+ */
+export function ipcc_set_host_ble(enabled: boolean): void;
+
+/**
+ * Packed IPCC snapshot: [0..5] c1_to_c2, [8..13] c2_to_c1, [16] RXOIE, [17] TXFIE, [24..29] C1 RX unmasked.
+ */
+export function ipcc_status(): number;
+
+/**
+ * Return & clear the bitmask (bits 0..5) of IPCC C1->C2 channels newly rung by CPU1.
+ */
+export function ipcc_take_c1_tx(): number;
 
 /**
  * MPU enable state for drivers (translated-block submission rule: only
@@ -2277,6 +2346,10 @@ export interface InitOutput {
     readonly flash_set_rdp: (a: number) => void;
     readonly flash_take_erase: (a: number) => void;
     readonly flash_take_program: (a: number) => void;
+    readonly flipper_bq27220_read: (a: number, b: number, c: number) => void;
+    readonly flipper_bq27220_reset: () => void;
+    readonly flipper_bq27220_write: (a: number, b: number, c: number) => void;
+    readonly flipper_patch_crypto_verify: (a: number, b: number, c: number) => number;
     readonly fsmc_push_data: (a: number, b: number, c: number) => void;
     readonly fsmc_take_events: (a: number, b: number) => void;
     readonly fsmc_tap: (a: number) => void;
@@ -2309,6 +2382,10 @@ export interface InitOutput {
     readonly init_svd: (a: number, b: number) => void;
     readonly init_svd_chip: (a: number, b: number, c: number, d: number) => void;
     readonly instruction_count: () => bigint;
+    readonly ipcc_c2_clear: (a: number) => void;
+    readonly ipcc_set_host_ble: (a: number) => void;
+    readonly ipcc_status: () => number;
+    readonly ipcc_take_c1_tx: () => number;
     readonly is_mpu_enabled: () => number;
     readonly is_watchdog_reset_requested: () => number;
     readonly itm_port_pending: (a: number) => number;
@@ -2529,6 +2606,12 @@ export interface InitOutput {
     readonly wasmcpu_trace_start: (a: number) => void;
     readonly wasmcpu_trace_stop: (a: number) => void;
     readonly wasmcpu_wake: (a: number) => void;
+    readonly wasmcpu_wb55_ble_enable: (a: number, b: number) => void;
+    readonly wasmcpu_wb55_ble_push_h4_rx: (a: number, b: number, c: number) => number;
+    readonly wasmcpu_wb55_ble_status: (a: number) => number;
+    readonly wasmcpu_wb55_ble_step: (a: number) => number;
+    readonly wasmcpu_wb55_ble_step_at: (a: number, b: number) => number;
+    readonly wasmcpu_wb55_ble_take_h4_tx: (a: number, b: number) => void;
     readonly wasmcpu_write32: (a: number, b: number, c: number) => void;
     readonly wasmcpu_write8: (a: number, b: number, c: number) => void;
     readonly wwdg_reset_flag: () => number;
@@ -2557,6 +2640,7 @@ export interface InitOutput {
     readonly clear_watchdog_reset_flags: () => void;
     readonly periph_read: (a: number, b: number) => number;
     readonly fsmc_bind_nand: (a: number, b: number) => void;
+    readonly ipcc_c2_raise: (a: number) => void;
     readonly dma2d_job_done: () => void;
     readonly flash_erase_applied: () => void;
     readonly sdio_fault_data_crc: () => void;

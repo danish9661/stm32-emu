@@ -1162,6 +1162,66 @@ export class WasmCpu {
         wasm.wasmcpu_wake(this.__wbg_ptr);
     }
     /**
+     * Enable/disable the native Rust STM32WB55 virtual Core2 BLE coprocessor.
+     * @param {boolean} enabled
+     */
+    wb55_ble_enable(enabled) {
+        wasm.wasmcpu_wb55_ble_enable(this.__wbg_ptr, enabled);
+    }
+    /**
+     * Inject one or more coalesced raw H4 packets (gateway / Bumble / ble-air / real HCI).
+     * @param {Uint8Array} data
+     * @returns {boolean}
+     */
+    wb55_ble_push_h4_rx(data) {
+        const ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_export2);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.wasmcpu_wb55_ble_push_h4_rx(this.__wbg_ptr, ptr0, len0);
+        return ret !== 0;
+    }
+    /**
+     * Packed native WB55 BLE status word.
+     * @returns {number}
+     */
+    wb55_ble_status() {
+        const ret = wasm.wasmcpu_wb55_ble_status(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Run one poll cycle of the native Rust WB55 BLE coprocessor over SRAM2A + IPCC.
+     * @returns {number}
+     */
+    wb55_ble_step() {
+        const ret = wasm.wasmcpu_wb55_ble_step(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Run one poll cycle with caller wall-clock timestamp (ms) for SHCI_C2_REINIT timing.
+     * @param {number} now_ms
+     * @returns {number}
+     */
+    wb55_ble_step_at(now_ms) {
+        const ret = wasm.wasmcpu_wb55_ble_step_at(this.__wbg_ptr, now_ms);
+        return ret >>> 0;
+    }
+    /**
+     * Drain one outbound raw H4 packet produced by the native WB55 BLE coprocessor.
+     * @returns {Uint8Array}
+     */
+    wb55_ble_take_h4_tx() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.wasmcpu_wb55_ble_take_h4_tx(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 1, 1);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * @param {number} addr
      * @param {number} v
      */
@@ -2431,6 +2491,56 @@ export function flash_take_program() {
 }
 
 /**
+ * Read `count` bytes starting at `start_reg` from the engine-owned BQ27220 fuel gauge model.
+ * @param {number} start_reg
+ * @param {number} count
+ * @returns {Uint8Array}
+ */
+export function flipper_bq27220_read(start_reg, count) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.flipper_bq27220_read(retptr, start_reg, count);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var v1 = getArrayU8FromWasm0(r0, r1).slice();
+        wasm.__wbindgen_export(r0, r1 * 1, 1);
+        return v1;
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
+ * Reset the engine-owned stateful BQ27220 fuel gauge model @0x55.
+ */
+export function flipper_bq27220_reset() {
+    wasm.flipper_bq27220_reset();
+}
+
+/**
+ * Write bytes starting at `start_reg` into the engine-owned BQ27220 fuel gauge model.
+ * @param {number} start_reg
+ * @param {Uint8Array} bytes
+ */
+export function flipper_bq27220_write(start_reg, bytes) {
+    const ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_export2);
+    const len0 = WASM_VECTOR_LEN;
+    wasm.flipper_bq27220_write(start_reg, ptr0, len0);
+}
+
+/**
+ * Patch Flipper Zero `furi_hal_crypto_enclave_verify_key` in memory when Core2 crypto is absent.
+ * @param {Uint8Array} data
+ * @returns {boolean}
+ */
+export function flipper_patch_crypto_verify(data) {
+    var ptr0 = passArray8ToWasm0(data, wasm.__wbindgen_export2);
+    var len0 = WASM_VECTOR_LEN;
+    const ret = wasm.flipper_patch_crypto_verify(ptr0, len0, addHeapObject(data));
+    return ret !== 0;
+}
+
+/**
  * Harness = the NAND flash array: bind an erased (0xFF) backing array of
  * `size` bytes to FSMC bank `bank` (0-3). Untapped data accesses go to
  * this array (program clears bits, reads return stored bytes).
@@ -2908,6 +3018,48 @@ export function init_svd_chip(svd_xml, chip) {
 export function instruction_count() {
     const ret = wasm.instruction_count();
     return BigInt.asUintN(64, ret);
+}
+
+/**
+ * Clear C1->C2 IPCC channel flags (bits 0..5) from a host coprocessor and re-evaluate IRQ45.
+ * @param {number} ch_mask
+ */
+export function ipcc_c2_clear(ch_mask) {
+    wasm.ipcc_c2_clear(ch_mask);
+}
+
+/**
+ * Raise C2->C1 IPCC channel flags (bits 0..5) from a host coprocessor and re-evaluate IRQ44.
+ * @param {number} ch_mask
+ */
+export function ipcc_c2_raise(ch_mask) {
+    wasm.ipcc_c2_raise(ch_mask);
+}
+
+/**
+ * Enable/disable early yield from `Cpu::run` when CPU1 rings an IPCC C1->C2 channel.
+ * @param {boolean} enabled
+ */
+export function ipcc_set_host_ble(enabled) {
+    wasm.ipcc_set_host_ble(enabled);
+}
+
+/**
+ * Packed IPCC snapshot: [0..5] c1_to_c2, [8..13] c2_to_c1, [16] RXOIE, [17] TXFIE, [24..29] C1 RX unmasked.
+ * @returns {number}
+ */
+export function ipcc_status() {
+    const ret = wasm.ipcc_status();
+    return ret >>> 0;
+}
+
+/**
+ * Return & clear the bitmask (bits 0..5) of IPCC C1->C2 channels newly rung by CPU1.
+ * @returns {number}
+ */
+export function ipcc_take_c1_tx() {
+    const ret = wasm.ipcc_take_c1_tx();
+    return ret >>> 0;
 }
 
 /**
@@ -4737,6 +4889,9 @@ export function wwdg_reset_flag() {
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
+        __wbg___wbindgen_copy_to_typed_array_4db0cbe2cc60dbee: function(arg0, arg1, arg2) {
+            new Uint8Array(getObject(arg2).buffer, getObject(arg2).byteOffset, getObject(arg2).byteLength).set(getArrayU8FromWasm0(arg0, arg1));
+        },
         __wbg___wbindgen_throw_344f42d3211c4765: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },

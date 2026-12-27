@@ -2633,6 +2633,75 @@ pub fn rng_entropy_avail() -> usize {
     crate::peripherals::rng::rng_entropy_avail()
 }
 
+// ── STM32WB55 IPCC host coprocessor hooks (virtual BLE / SHCI peer) ───────
+
+/// Enable/disable early yield from `Cpu::run` when CPU1 rings an IPCC C1->C2 channel.
+#[wasm_bindgen]
+pub fn ipcc_set_host_ble(enabled: bool) {
+    crate::peripherals::ipcc::set_host_ble(enabled);
+}
+
+/// Return & clear the bitmask (bits 0..5) of IPCC C1->C2 channels newly rung by CPU1.
+#[wasm_bindgen]
+pub fn ipcc_take_c1_tx() -> u32 {
+    let s = sys();
+    for slot in &s.p.peripherals {
+        if let Ok(mut b) = slot.peripheral.try_borrow_mut() {
+            if let Some(ipcc) = b.as_any_mut().downcast_mut::<crate::peripherals::ipcc::Ipcc>() {
+                return ipcc.take_c1_tx();
+            }
+        }
+    }
+    0
+}
+
+/// Raise C2->C1 IPCC channel flags (bits 0..5) from a host coprocessor and re-evaluate IRQ44.
+#[wasm_bindgen]
+pub fn ipcc_c2_raise(ch_mask: u32) {
+    let s = sys();
+    for slot in &s.p.peripherals {
+        if let Ok(mut b) = slot.peripheral.try_borrow_mut() {
+            if let Some(ipcc) = b.as_any_mut().downcast_mut::<crate::peripherals::ipcc::Ipcc>() {
+                ipcc.host_c2_raise(s, ch_mask);
+                return;
+            }
+        }
+    }
+}
+
+/// Clear C1->C2 IPCC channel flags (bits 0..5) from a host coprocessor and re-evaluate IRQ45.
+#[wasm_bindgen]
+pub fn ipcc_c2_clear(ch_mask: u32) {
+    let s = sys();
+    for slot in &s.p.peripherals {
+        if let Ok(mut b) = slot.peripheral.try_borrow_mut() {
+            if let Some(ipcc) = b.as_any_mut().downcast_mut::<crate::peripherals::ipcc::Ipcc>() {
+                ipcc.host_c2_clear(s, ch_mask);
+                return;
+            }
+        }
+    }
+}
+
+/// Packed IPCC snapshot: [0..5] c1_to_c2, [8..13] c2_to_c1, [16] RXOIE, [17] TXFIE, [24..29] C1 RX unmasked.
+#[wasm_bindgen]
+pub fn ipcc_status() -> u32 {
+    let s = sys();
+    for slot in &s.p.peripherals {
+        if let Ok(mut b) = slot.peripheral.try_borrow_mut() {
+            if let Some(ipcc) = b.as_any_mut().downcast_mut::<crate::peripherals::ipcc::Ipcc>() {
+                return ipcc.host_status();
+            }
+        }
+    }
+    0
+}
+
+thread_local! {
+    static WB55_BLE_CORE: std::cell::RefCell<crate::peripherals::wb55_ble::Wb55BleCore> =
+        std::cell::RefCell::new(crate::peripherals::wb55_ble::Wb55BleCore::default());
+}
+
 // ── QSPI external flash (JS-provided image) ───────────────────────────────
 
 /// Register an external QSPI flash image for the named QUADSPI peripheral.
@@ -2867,6 +2936,72 @@ impl WasmCpu {
     pub fn write8(&mut self, addr: u32, v: u8) { self.mem.write8(addr, v) }
     pub fn read32(&self, addr: u32) -> u32 { self.mem.read32(addr) }
     pub fn write32(&mut self, addr: u32, v: u32) { self.mem.write32(addr, v) }
+
+    /// Enable/disable the native Rust STM32WB55 virtual Core2 BLE coprocessor.
+    pub fn wb55_ble_enable(&mut self, enabled: bool) {
+        crate::peripherals::ipcc::set_host_ble(enabled);
+        WB55_BLE_CORE.with(|c| {
+            let mut core = c.borrow_mut();
+            if enabled {
+                if !core.enabled {
+                    let mut next = crate::peripherals::wb55_ble::Wb55BleCore::default();
+                    next.enabled = true;
+                    *core = next;
+                }
+            } else {
+                *core = crate::peripherals::wb55_ble::Wb55BleCore::default();
+            }
+        });
+    }
+
+    /// Run one poll cycle of the native Rust WB55 BLE coprocessor over SRAM2A + IPCC.
+    pub fn wb55_ble_step(&mut self) -> u32 {
+        self.wb55_ble_step_at(0.0)
+    }
+
+    /// Run one poll cycle with caller wall-clock timestamp (ms) for SHCI_C2_REINIT timing.
+    pub fn wb55_ble_step_at(&mut self, now_ms: f64) -> u32 {
+        struct EmuWb55Bus<'a> { mem: &'a mut FlatMemory }
+        impl<'a> crate::peripherals::wb55_ble::Wb55Bus for EmuWb55Bus<'a> {
+            fn read32(&mut self, addr: u32) -> u32 { self.mem.read32(addr) }
+            fn write32(&mut self, addr: u32, val: u32) { self.mem.write32(addr, val); }
+            fn ipcc_status(&self) -> u32 { ipcc_status() }
+            fn ipcc_take_c1_tx(&mut self) -> u32 { ipcc_take_c1_tx() }
+            fn ipcc_c2_raise(&mut self, ch_mask: u32) { ipcc_c2_raise(ch_mask); }
+            fn ipcc_c2_clear(&mut self, ch_mask: u32) { ipcc_c2_clear(ch_mask); }
+        }
+        let mut bus = EmuWb55Bus { mem: &mut self.mem };
+        WB55_BLE_CORE.with(|c| {
+            let mut core = c.borrow_mut();
+            core.step_at(&mut bus, now_ms);
+            core.status_word()
+        })
+    }
+
+    /// Drain one outbound raw H4 packet produced by the native WB55 BLE coprocessor.
+    pub fn wb55_ble_take_h4_tx(&self) -> Vec<u8> {
+        WB55_BLE_CORE.with(|c| c.borrow_mut().take_h4_tx())
+    }
+
+    /// Inject one or more coalesced raw H4 packets (gateway / Bumble / ble-air / real HCI).
+    pub fn wb55_ble_push_h4_rx(&mut self, data: &[u8]) -> bool {
+        struct EmuWb55Bus<'a> { mem: &'a mut FlatMemory }
+        impl<'a> crate::peripherals::wb55_ble::Wb55Bus for EmuWb55Bus<'a> {
+            fn read32(&mut self, addr: u32) -> u32 { self.mem.read32(addr) }
+            fn write32(&mut self, addr: u32, val: u32) { self.mem.write32(addr, val); }
+            fn ipcc_status(&self) -> u32 { ipcc_status() }
+            fn ipcc_take_c1_tx(&mut self) -> u32 { ipcc_take_c1_tx() }
+            fn ipcc_c2_raise(&mut self, ch_mask: u32) { ipcc_c2_raise(ch_mask); }
+            fn ipcc_c2_clear(&mut self, ch_mask: u32) { ipcc_c2_clear(ch_mask); }
+        }
+        let mut bus = EmuWb55Bus { mem: &mut self.mem };
+        WB55_BLE_CORE.with(|c| c.borrow_mut().push_h4_rx(&mut bus, data))
+    }
+
+    /// Packed native WB55 BLE status word.
+    pub fn wb55_ble_status(&self) -> u32 {
+        WB55_BLE_CORE.with(|c| c.borrow().status_word())
+    }
     /// Region table for shared-memory translation: flat [guest_base,
     /// buffer_ptr_offset, len] triples (flash first). See
     /// FlatMemory::region_offsets.
@@ -3507,4 +3642,33 @@ impl WasmCpu {
         }
         true
     }
+}
+
+thread_local! {
+    static FLIPPER_BQ27220: std::cell::RefCell<crate::peripherals::flipper_peers::Bq27220Gauge> =
+        std::cell::RefCell::new(crate::peripherals::flipper_peers::Bq27220Gauge::new());
+}
+
+/// Patch Flipper Zero `furi_hal_crypto_enclave_verify_key` in memory when Core2 crypto is absent.
+#[wasm_bindgen]
+pub fn flipper_patch_crypto_verify(data: &mut [u8]) -> bool {
+    crate::peripherals::flipper_peers::patch_flipper_crypto_verify(data)
+}
+
+/// Reset the engine-owned stateful BQ27220 fuel gauge model @0x55.
+#[wasm_bindgen]
+pub fn flipper_bq27220_reset() {
+    FLIPPER_BQ27220.with(|g| *g.borrow_mut() = crate::peripherals::flipper_peers::Bq27220Gauge::new());
+}
+
+/// Write bytes starting at `start_reg` into the engine-owned BQ27220 fuel gauge model.
+#[wasm_bindgen]
+pub fn flipper_bq27220_write(start_reg: u8, bytes: &[u8]) {
+    FLIPPER_BQ27220.with(|g| g.borrow_mut().write_bytes(start_reg, bytes));
+}
+
+/// Read `count` bytes starting at `start_reg` from the engine-owned BQ27220 fuel gauge model.
+#[wasm_bindgen]
+pub fn flipper_bq27220_read(start_reg: u8, count: usize) -> Vec<u8> {
+    FLIPPER_BQ27220.with(|g| g.borrow().read_slice(start_reg, count))
 }

@@ -45,6 +45,8 @@ pub mod usb;
 pub mod usb_wb;
 pub mod dma2d;
 pub mod ipcc;
+pub mod wb55_ble;
+pub mod flipper_peers;
 pub mod cec;
 pub mod spdifrx;
 pub mod hsem;

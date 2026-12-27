@@ -4146,6 +4146,13 @@ export async function createEmulator(opts) {
             get flatBlocks() { return flatBlocksOut || []; },
             get flatInst() { return flatInstOut; },
             read32: wread32, write32: wwrite32,
+            wb55BleEnable: (enabled) => cpu.wb55_ble_enable?.(Boolean(enabled)),
+            wb55BleStep: () => (typeof cpu.wb55_ble_step_at === 'function'
+                ? (cpu.wb55_ble_step_at(Date.now()) >>> 0)
+                : (typeof cpu.wb55_ble_step === 'function' ? (cpu.wb55_ble_step() >>> 0) : 0)),
+            wb55BleTakeH4Tx: () => (typeof cpu.wb55_ble_take_h4_tx === 'function' ? cpu.wb55_ble_take_h4_tx() : new Uint8Array(0)),
+            wb55BlePushH4Rx: (bytes) => (typeof cpu.wb55_ble_push_h4_rx === 'function' ? Boolean(cpu.wb55_ble_push_h4_rx(bytes)) : false),
+            wb55BleStatus: () => (typeof cpu.wb55_ble_status === 'function' ? (cpu.wb55_ble_status() >>> 0) : 0),
             getRegisters: () => { const r = cpu.get_regs(); return { R0: r[0], R1: r[1], R2: r[2], R3: r[3], R4: r[4], R5: r[5], R6: r[6], R7: r[7], R8: r[8], R9: r[9], R10: r[10], R11: r[11], R12: r[12], SP: r[13], LR: r[14], PC: r[15], XPSR: cpu.get_xpsr() >>> 0 }; },
             // VFPv4-SP file visibility (debugger pokes; Dd aliases S(2d)/S(2d+1)).
             getFpuState: () => ({ s: Array.from(cpu.get_sregs(), (v) => v >>> 0), fpscr: cpu.get_fpscr() >>> 0 }),
