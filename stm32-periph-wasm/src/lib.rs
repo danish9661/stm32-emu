@@ -3017,6 +3017,14 @@ impl WasmCpu {
     pub fn wb55_ble_status(&self) -> u32 {
         WB55_BLE_CORE.with(|c| c.borrow().status_word())
     }
+    /// Diagnostic: first latched MemManage fault [addr, pc, lr, sp, exec, r0, r1, r2, r3], or empty if none.
+    pub fn last_memmanage_fault(&self) -> Vec<u32> {
+        crate::system::get_last_memmanage().map(|a| a.to_vec()).unwrap_or_default()
+    }
+    /// Clear the latched MemManage fault diagnostic.
+    pub fn clear_last_memmanage_fault(&self) {
+        crate::system::clear_last_memmanage();
+    }
     /// Region table for shared-memory translation: flat [guest_base,
     /// buffer_ptr_offset, len] triples (flash first). See
     /// FlatMemory::region_offsets.

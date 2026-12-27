@@ -1445,7 +1445,10 @@ impl Cpu {
         // ExceptionTaken clears CONTROL.SPSEL (DDI 0403E.b B1.5.6; rsemu
         // exception_entry): the handler runs on MSP whatever the thread
         // used, and EXC_RETURN is what puts the selection back on return.
-        self.regs.control &= !2;
+        // Also clear CONTROL.FPCA (bit 2): if the handler itself doesn't
+        // use the FPU, a nested exception won't reserve a spurious FP frame
+        // (and on return EXC_RETURN[4] restores the interrupted context's FPCA).
+        self.regs.control &= !(2 | 4);
         // FAULTMASK clears on every exception entry except NMI (silicon:
         // a fault handler must be able to fault again, or nothing would
         // ever escalate twice).
@@ -2079,6 +2082,12 @@ impl Cpu {
             }
             crate::system::set_cpu_context(true, false);
             self.nvic_cell(sys).borrow_mut().set_in_interrupt(true);
+            // Restore CONTROL.FPCA = !EXC_RETURN[4] (ARMv7-M B1.5.8).
+            if extended {
+                self.regs.control |= 4;
+            } else {
+                self.regs.control &= !4;
+            }
             // Exception return sets the event register (a WFE sequenced
             // after this return must not nap).
             self.event_register = true;
@@ -2089,11 +2098,19 @@ impl Cpu {
         // to match (hardware keeps them coherent; without this every
         // CONTROL-gated bank decision after the first return is wrong and
         // PendSV saves to a stale PSP — the FreeRTOS wedge). Bit0
-        // (privilege) is preserved.
+        // (privilege) is preserved. Also restore CONTROL.FPCA = !EXC_RETURN[4]
+        // (ARMv7-M B1.5.8) so a task returning with 0xFFFFFFFD does NOT inherit
+        // another task's FPCA=1 (which caused BtSrv's PendSV save to reserve a
+        // spurious 168-byte FP frame and overflow into its MPU stack guard).
         if to_psp {
             self.regs.control |= 2;
         } else {
             self.regs.control &= !2;
+        }
+        if extended {
+            self.regs.control |= 4;
+        } else {
+            self.regs.control &= !4;
         }
         // S4: SFPA (CONTROL bit 3) re-enters from the stacked PSR on a
         // return to Secure (rsemu PopStack RETPSR.SFPA).
@@ -2610,6 +2627,17 @@ impl Cpu {
     /// is discarded first (a synchronous raise supersedes it).
     fn raise_memmanage(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, addr: u32, exec: bool) {
         let _ = crate::system::take_mpu_fault();
+        crate::system::record_last_memmanage(
+            addr,
+            self.regs.r[15],
+            self.regs.r[14],
+            self.regs.r[13],
+            exec,
+            self.regs.r[0],
+            self.regs.r[1],
+            self.regs.r[2],
+            self.regs.r[3],
+        );
         // ARMv6-M strict: no MemManage vector / SHCSR.MEMFAULTENA — an
         // MPU denial (M0+ MPU is optional) escalates straight to
         // HardFault, MMFSR/MMFAR untouched.

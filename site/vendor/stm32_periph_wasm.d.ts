@@ -17,6 +17,10 @@ export class WasmCpu {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Clear the latched MemManage fault diagnostic.
+     */
+    clear_last_memmanage_fault(): void;
+    /**
      * CPU2-memory read (private copy when enabled, shared otherwise).
      */
     cpu2_read32(addr: number): number;
@@ -190,6 +194,10 @@ export class WasmCpu {
      */
     get_v8m2(): boolean;
     get_xpsr(): number;
+    /**
+     * Diagnostic: first latched MemManage fault [addr, pc, lr, sp, exec, r0, r1, r2, r3], or empty if none.
+     */
+    last_memmanage_fault(): Uint32Array;
     /**
      * Buffer-stability key for translated-block caches (bumped only when
      * a region buffer can move, i.e. load()/map_extra() growth).
@@ -2502,6 +2510,7 @@ export interface InitOutput {
     readonly usbwb_inject_setup: (a: number, b: number) => void;
     readonly usbwb_out_status: (a: number) => number;
     readonly usbwb_take_in: (a: number, b: number) => void;
+    readonly wasmcpu_clear_last_memmanage_fault: (a: number) => void;
     readonly wasmcpu_cpu2_read32: (a: number, b: number) => number;
     readonly wasmcpu_cpu2_set_pc_sp: (a: number, b: number, c: number) => void;
     readonly wasmcpu_cpu2_step: (a: number, b: number) => number;
@@ -2549,6 +2558,7 @@ export interface InitOutput {
     readonly wasmcpu_get_tail_diag: (a: number) => number;
     readonly wasmcpu_get_v8m2: (a: number) => number;
     readonly wasmcpu_get_xpsr: (a: number) => number;
+    readonly wasmcpu_last_memmanage_fault: (a: number, b: number) => void;
     readonly wasmcpu_layout_version: (a: number) => number;
     readonly wasmcpu_load_firmware: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcpu_load_firmware2: (a: number, b: number, c: number, d: number) => void;

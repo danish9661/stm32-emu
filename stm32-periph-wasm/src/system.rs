@@ -246,6 +246,53 @@ pub fn bus_fault_pending() -> bool {
 static MPU_FAULT_VALID: AtomicBool = AtomicBool::new(false);
 static MPU_FAULT_ADDR: AtomicU32 = AtomicU32::new(0);
 static MPU_FAULT_EXEC: AtomicBool = AtomicBool::new(false);
+// Diagnostic latch of the most recent MemManage fault raised by the CPU
+// (before MemManage_Handler runs and overwrites registers).
+static LAST_MM_VALID: AtomicBool = AtomicBool::new(false);
+static LAST_MM_ADDR: AtomicU32 = AtomicU32::new(0);
+static LAST_MM_PC: AtomicU32 = AtomicU32::new(0);
+static LAST_MM_LR: AtomicU32 = AtomicU32::new(0);
+static LAST_MM_SP: AtomicU32 = AtomicU32::new(0);
+static LAST_MM_EXEC: AtomicBool = AtomicBool::new(false);
+static LAST_MM_R0: AtomicU32 = AtomicU32::new(0);
+static LAST_MM_R1: AtomicU32 = AtomicU32::new(0);
+static LAST_MM_R2: AtomicU32 = AtomicU32::new(0);
+static LAST_MM_R3: AtomicU32 = AtomicU32::new(0);
+pub fn record_last_memmanage(addr: u32, pc: u32, lr: u32, sp: u32, exec: bool, r0: u32, r1: u32, r2: u32, r3: u32) {
+    if LAST_MM_VALID.load(Ordering::Relaxed) {
+        return; // Keep first MemManage fault
+    }
+    LAST_MM_ADDR.store(addr, Ordering::Relaxed);
+    LAST_MM_PC.store(pc, Ordering::Relaxed);
+    LAST_MM_LR.store(lr, Ordering::Relaxed);
+    LAST_MM_SP.store(sp, Ordering::Relaxed);
+    LAST_MM_EXEC.store(exec, Ordering::Relaxed);
+    LAST_MM_R0.store(r0, Ordering::Relaxed);
+    LAST_MM_R1.store(r1, Ordering::Relaxed);
+    LAST_MM_R2.store(r2, Ordering::Relaxed);
+    LAST_MM_R3.store(r3, Ordering::Relaxed);
+    LAST_MM_VALID.store(true, Ordering::Release);
+}
+pub fn get_last_memmanage() -> Option<[u32; 9]> {
+    if LAST_MM_VALID.load(Ordering::Acquire) {
+        Some([
+            LAST_MM_ADDR.load(Ordering::Relaxed),
+            LAST_MM_PC.load(Ordering::Relaxed),
+            LAST_MM_LR.load(Ordering::Relaxed),
+            LAST_MM_SP.load(Ordering::Relaxed),
+            LAST_MM_EXEC.load(Ordering::Relaxed) as u32,
+            LAST_MM_R0.load(Ordering::Relaxed),
+            LAST_MM_R1.load(Ordering::Relaxed),
+            LAST_MM_R2.load(Ordering::Relaxed),
+            LAST_MM_R3.load(Ordering::Relaxed),
+        ])
+    } else {
+        None
+    }
+}
+pub fn clear_last_memmanage() {
+    LAST_MM_VALID.store(false, Ordering::Release);
+}
 pub fn pend_mpu_fault(addr: u32, exec: bool) {
     // First fault wins: a split access (RAM write32 = 4x write8) pends once
     // per byte; the last byte must not overwrite the faulting address

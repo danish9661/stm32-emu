@@ -84,6 +84,12 @@ export class WasmCpu {
         wasm.__wbg_wasmcpu_free(ptr, 0);
     }
     /**
+     * Clear the latched MemManage fault diagnostic.
+     */
+    clear_last_memmanage_fault() {
+        wasm.wasmcpu_clear_last_memmanage_fault(this.__wbg_ptr);
+    }
+    /**
      * CPU2-memory read (private copy when enabled, shared otherwise).
      * @param {number} addr
      * @returns {number}
@@ -560,6 +566,23 @@ export class WasmCpu {
     get_xpsr() {
         const ret = wasm.wasmcpu_get_xpsr(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * Diagnostic: first latched MemManage fault [addr, pc, lr, sp, exec, r0, r1, r2, r3], or empty if none.
+     * @returns {Uint32Array}
+     */
+    last_memmanage_fault() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.wasmcpu_last_memmanage_fault(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU32FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 4, 4);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
     }
     /**
      * Buffer-stability key for translated-block caches (bumped only when
