@@ -2971,11 +2971,20 @@ impl WasmCpu {
             fn ipcc_c2_clear(&mut self, ch_mask: u32) { ipcc_c2_clear(ch_mask); }
         }
         let mut bus = EmuWb55Bus { mem: &mut self.mem };
-        WB55_BLE_CORE.with(|c| {
+        // Host-emulated Core2 mailbox access MUST bypass Core1's MPU & watchpoints:
+        // otherwise SRAM2A reads/writes during an unprivileged Core1 thread raise a
+        // phantom DACCVIOL MemManage fault on Core1.
+        let prev_mpu = crate::system::is_mpu_enabled();
+        let prev_watch = debug_fabric::watch_suppress_set(true);
+        crate::system::set_mpu_enabled(false);
+        let status = WB55_BLE_CORE.with(|c| {
             let mut core = c.borrow_mut();
             core.step_at(&mut bus, now_ms);
             core.status_word()
-        })
+        });
+        crate::system::set_mpu_enabled(prev_mpu);
+        debug_fabric::watch_suppress_set(prev_watch);
+        status
     }
 
     /// Drain one outbound raw H4 packet produced by the native WB55 BLE coprocessor.
@@ -2995,7 +3004,13 @@ impl WasmCpu {
             fn ipcc_c2_clear(&mut self, ch_mask: u32) { ipcc_c2_clear(ch_mask); }
         }
         let mut bus = EmuWb55Bus { mem: &mut self.mem };
-        WB55_BLE_CORE.with(|c| c.borrow_mut().push_h4_rx(&mut bus, data))
+        let prev_mpu = crate::system::is_mpu_enabled();
+        let prev_watch = debug_fabric::watch_suppress_set(true);
+        crate::system::set_mpu_enabled(false);
+        let ok = WB55_BLE_CORE.with(|c| c.borrow_mut().push_h4_rx(&mut bus, data));
+        crate::system::set_mpu_enabled(prev_mpu);
+        debug_fabric::watch_suppress_set(prev_watch);
+        ok
     }
 
     /// Packed native WB55 BLE status word.
