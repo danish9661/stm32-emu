@@ -2500,6 +2500,10 @@ impl Peripherals {
                         if let Some(a) = peri.as_any_mut().downcast_mut::<adc::Adc>() {
                             a.set_wb0_layout(true);
                         }
+                    } else if matches!(p.base_address as u32, 0x4001_2400 | 0x4001_2800 | 0x4001_3c00) {
+                        if let Some(a) = peri.as_any_mut().downcast_mut::<adc::Adc>() {
+                            a.set_f1_layout(true);
+                        }
                     }
                 }
                 if name == "OPAMP" {

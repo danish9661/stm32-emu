@@ -180,6 +180,7 @@ pub struct Adc {
     /// deterministic pseudo-value (same contract as the F4 channel
     /// values). Reserved words (0x0C/0x10/0x18/0x48) read 0.
     wb0_layout: bool,
+    f1_layout: bool,
     wb0_store: [u32; 22],
     wb0_status: u32,
     wb0_data: u32,
@@ -234,6 +235,7 @@ impl Default for Adc {
             jsw_was_set: false,
             new_layout: false,
             wb0_layout: false,
+            f1_layout: false,
             wb0_store: [0; 22],
             wb0_status: 0,
             wb0_data: 0,
@@ -696,9 +698,36 @@ impl Adc {
 }
 
 impl Adc {
-    /// Canonical CR2 write (shared by the F4 arm and the new-family CR
+    /// Switch to STM32F1 CR2 register semantics (RM0008 §11.12.3):
+    /// SWSTART is bit 22 (not bit 30), a second ADON=1 write starts a
+    /// regular conversion, and CAL (bit 2) self-clears immediately.
+    pub(crate) fn set_f1_layout(&mut self, v: bool) { self.f1_layout = v; }
+
+    /// Canonical CR2 write (shared by the F4 arm, F1 arm, and the new-family CR
     /// translation): SWSTART/JSWSTART edge arming + masks.
     fn write_cr2_canon(&mut self, value: u32) {
+        if self.f1_layout {
+            let was_adon = self.cr2 & 1 != 0;
+            let was_swstart = self.cr2 & (1 << 22);
+            // F1: CAL (bit 2) and RSTCAL (bit 3) self-clear immediately so
+            // calibration loops finish without stalling; store SWSTART (bit 22)
+            // and JSWSTART (bit 21).
+            self.cr2 = value & 0x00FF_FFF3;
+            let sw_req = value & (1 << 22) != 0 && (was_swstart == 0 || self.conv_consumed);
+            let adon_trigger = was_adon && (value & 1 != 0);
+            if sw_req || adon_trigger {
+                self.cr2 |= 1 << 30; // canonical SWSTART latch so start_conversion() fires
+                self.last_conv_start = instruction_count();
+                self.conv_consumed = false;
+            }
+            if value & (1 << 21) != 0 {
+                self.last_inj_start = instruction_count();
+                self.jsw_was_set = true;
+            } else {
+                self.jsw_was_set = false;
+            }
+            return;
+        }
         let was_swstart = self.cr2 & (1 << 30);
         // JSWSTART (bit 22) is an edge trigger: capture the
         // pre-write level BEFORE the mask stores the new one.
@@ -894,6 +923,33 @@ mod tests {
     // MMIO-fuzz regression pin (AGENTS §280): adc_snapshot runs inside
     // an ADC slot's own dispatch (its RefCell held) — it must skip the
     // contended slot (try_borrow), never panic "already borrowed".
+    #[test]
+    fn f1_cr2_swstart_bit22_and_second_adon_trigger() {
+        let sys = crate::system::test_dummy_system();
+        let mut boxed = Adc::new("ADC1").unwrap();
+        let adc = boxed.as_any_mut().downcast_mut::<Adc>().unwrap();
+        adc.set_f1_layout(true);
+        adc_set_override("ADC1", 0, 2048);
+        adc.write(&sys, 0x34, 0); // SQR3 = channel 0
+        // Calibration self-clears
+        adc.write(&sys, 0x08, (1 << 2) | 1);
+        assert_eq!(adc.read(&sys, 0x08) & (1 << 2), 0);
+        // Trigger via second ADON=1 write
+        adc.write(&sys, 0x08, 1);
+        INSTRUCTION_COUNT.fetch_add(100, Ordering::Relaxed);
+        adc.read(&sys, 0x08); // CR2 polls start_conversion (same as canonical path)
+        assert_ne!(adc.read(&sys, 0x00) & (1 << 1), 0, "EOC set on 2nd ADON write");
+        assert_eq!(adc.read(&sys, 0x4C) & 0xFFF, 2048);
+        // Trigger via SWSTART bit 22
+        adc_set_override("ADC1", 0, 1234);
+        adc.write(&sys, 0x08, (1 << 22) | 1);
+        INSTRUCTION_COUNT.fetch_add(100, Ordering::Relaxed);
+        adc.read(&sys, 0x08);
+        assert_ne!(adc.read(&sys, 0x00) & (1 << 1), 0, "EOC set on F1 SWSTART bit 22");
+        assert_eq!(adc.read(&sys, 0x4C) & 0xFFF, 1234);
+        adc_clear_override("ADC1", 0);
+    }
+
     #[test]
     fn adc_snapshot_skips_borrowed_slot() {
         let sys = crate::system::test_dummy_system();
