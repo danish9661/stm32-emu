@@ -564,8 +564,15 @@ impl Wb55BleCore {
         cc_payload.push((opcode & 0xff) as u8);
         cc_payload.push((opcode >> 8) as u8);
         cc_payload.extend_from_slice(&ret);
+        let mut pkt = Vec::with_capacity(3 + cc_payload.len());
+        pkt.push(TL_BLEEVT_PKT_TYPE);
+        pkt.push(HCI_EVT_CMD_COMPLETE);
+        pkt.push(cc_payload.len() as u8);
+        pkt.extend_from_slice(&cc_payload);
+        // Defer BLE CMD_COMPLETE by 1 poll cycle so Core1 exits IPCC TX/SHCI_RESET
+        // before IPCC_C1_RX fires (prevents ISR IPCC_C1_RX furi_check crash).
         bus.ipcc_c2_clear(IPCC_CH_BLE_BIT);
-        self.push_ble_event(bus, HCI_EVT_CMD_COMPLETE, &cc_payload);
+        self.pending_ble_events.push_back((pkt, true));
     }
 
     fn handle_acl_tx(&mut self, bus: &mut dyn Wb55Bus) {
@@ -1027,9 +1034,10 @@ mod tests {
         core.step(&mut bus);
         assert!(core.ble_init_done);
 
-        // 4. HCI_READ_BD_ADDR (0x1009) -> cs_buffer
+        // 4. HCI_READ_BD_ADDR (0x1009) -> cs_buffer (1-poll deferred)
         bus.write_bytes(ble_cmd + 8, &[0x01, 0x09, 0x10, 0x00]);
         bus.pending_tx = IPCC_CH_BLE_BIT;
+        core.step(&mut bus);
         core.step(&mut bus);
         assert_eq!(bus.read_bytes(ble_cs + 8, 7), vec![0x04, 0x0e, 0x0a, 0x01, 0x09, 0x10, 0x00]);
         assert_eq!(core.take_h4_tx(), vec![0x01, 0x09, 0x10, 0x00]);
@@ -1037,6 +1045,7 @@ mod tests {
         // 5. ST ACI_GAP_INIT (0xFC8A) & ACI_GAP_SET_DISCOVERABLE (0xFC83)
         bus.write_bytes(ble_cmd + 8, &[0x01, 0x8a, 0xfc, 0x03, 0x01, 0x00, 0x04]);
         bus.pending_tx = IPCC_CH_BLE_BIT;
+        core.step(&mut bus);
         core.step(&mut bus);
         assert_eq!(bus.read_bytes(ble_cs + 8, 7)[6], 0x00);
 
