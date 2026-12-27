@@ -246,7 +246,21 @@ impl GpioPorts {
             return 0;
         }
         // A pin driven as output (ODR/BSRR) reads back as that level on STM32.
-        let mut v = self.input_state[port as usize] | self.output_state[port as usize];
+        // In input mode (MODE == 00), ODR does NOT drive the pad (on F1, ODR
+        // selects pull-up vs pull-down for CNF=10 INPUT_PULLUP/INPUT_PULLDOWN),
+        // so only OR output_state for non-input pins — otherwise INPUT_PULLUP
+        // pins always read HIGH and mask external drivers (e.g. DHT22/OneWire).
+        let mut v = self.input_state[port as usize];
+        if let Some((mode, _)) = pulls {
+            let out = self.output_state[port as usize];
+            for pin in 0..16u8 {
+                if ((mode >> (pin * 2)) & 0x3) != 0b00 {
+                    v |= out & (1 << pin);
+                }
+            }
+        } else {
+            v |= self.output_state[port as usize];
+        }
         if let Some((mode, pupd)) = pulls {
             let driven = self.input_driven[port as usize];
             for pin in 0..16u8 {
