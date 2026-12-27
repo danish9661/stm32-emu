@@ -377,8 +377,12 @@ impl Wb55BleCore {
             }
         }
 
-        if let Some((pkt, prefer_cs)) = self.pending_ble_events.pop_front() {
-            self.push_raw_ble_packet(bus, &pkt, prefer_cs);
+        if !self.waiting_reinit_rearm && (bus.ipcc_status() & (1 << 16)) != 0 {
+            if let Some((pkt, prefer_cs)) = self.pending_ble_events.pop_front() {
+                if !self.push_raw_ble_packet(bus, &pkt, prefer_cs) {
+                    self.pending_ble_events.push_front((pkt, prefer_cs));
+                }
+            }
         }
 
         let tx_mask = bus.ipcc_take_c1_tx();
@@ -442,7 +446,7 @@ impl Wb55BleCore {
                 self.waiting_reinit_rearm = true;
                 self.reinit_low_seen = false;
                 self.reinit_polls = 0;
-                self.reinit_ready_at_ms = if now_ms > 0.0 { now_ms + 1000.0 } else { 0.0 };
+                self.reinit_ready_at_ms = if now_ms > 0.0 { now_ms + 250.0 } else { 0.0 };
                 self.reinit_pulses_left = 2;
                 self.reinit_count += 1;
                 self.advertising = false;
@@ -600,6 +604,9 @@ impl Wb55BleCore {
     }
 
     fn push_raw_ble_packet(&mut self, bus: &mut dyn Wb55Bus, pkt: &[u8], prefer_cs: bool) -> bool {
+        if (bus.ipcc_status() & (1 << 16)) == 0 {
+            return false;
+        }
         let ble_table = bus.read32(MB_REF_TABLE_ADDR + 0x04);
         if !Self::is_sram(ble_table) {
             return false;
@@ -1108,12 +1115,12 @@ mod tests {
         assert!(!core.ready_sent);
         assert_eq!(core.reinit_pulses_left, 2);
 
-        // Before +1000ms: READY must NOT fire yet
-        core.step_at(&mut bus, 2500.0);
+        // Before +250ms: READY must NOT fire yet
+        core.step_at(&mut bus, 2100.0);
         assert!(!core.ready_sent);
 
-        // At +1000ms: pulse 1 fires and schedules pulse 2 at +1800ms
-        core.step_at(&mut bus, 3001.0);
+        // At +250ms: pulse 1 fires and schedules pulse 2 at +1800ms
+        core.step_at(&mut bus, 2251.0);
         assert_eq!(core.reinit_pulses_left, 1);
         assert!(core.waiting_reinit_rearm);
 
