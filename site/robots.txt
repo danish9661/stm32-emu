@@ -8,4 +8,4 @@ Disallow: /vendor/
 Disallow: /doom1.wad
 Disallow: /firmware.js
 
-Sitemap: https://danish9661.github.io/stm32-emu/sitemap.xml
+Sitemap: https://stm32-emu.danish9661.me/sitemap.xml

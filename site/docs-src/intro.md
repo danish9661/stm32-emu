@@ -16,7 +16,7 @@ The same firmware binaries that run here also run on real F4 hardware.
 
 ## Try it
 
-Open the [live console](https://danish9661.github.io/stm32-emu/console.html) — pick a firmware preset
+Open the [live console](https://stm32-emu.danish9661.me/console.html) — pick a firmware preset
 (`?fw=blinky`), a board (`?board=stm32f401`), or upload your own
 `.bin` / `.hex` / `.elf`.
 

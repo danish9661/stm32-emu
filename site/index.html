@@ -3,22 +3,37 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<meta name="description" content="STM32-Emu landing: launch the live browser console (492 firmware builds, 37 chip records) or play DOOM on an emulated STM32F407." />
+<meta name="description" content="STM32-Emu is a free browser-based STM32 emulator supporting 54 chips across STM32F0, F1, F2, F3, F4, F7, G0, G4, H5, H7, L0, L4, L5, U0, U5, WB, C0 and N6 (Cortex-M0/M0+/M3/M4/M7/M33/M55) in WebAssembly. Boot 492 firmware presets, Flipper Zero, or DOOM." />
 <meta name="google-site-verification" content="15oUGn7tDY5qFKh0oX7q0zWcuUJ_nFIIjjZk6ixculo" />
 <meta name="robots" content="index, follow" />
 <meta name="theme-color" content="#0e1216" />
-<title>STM32-Emu — live console, DOOM, 492 firmware builds</title>
-<link rel="canonical" href="https://danish9661.github.io/stm32-emu/" />
-<meta property="og:url" content="https://danish9661.github.io/stm32-emu/" />
+<title>STM32-Emu — Online STM32 Emulator for 54 Chips (F0–N6, Flipper Zero, DOOM)</title>
+<link rel="canonical" href="https://stm32-emu.danish9661.me/" />
+<meta property="og:url" content="https://stm32-emu.danish9661.me/" />
 <meta property="og:type" content="website" />
 <meta property="og:site_name" content="STM32-Emu" />
-<meta property="og:title" content="STM32-Emu — live console, DOOM, 492 firmware builds" />
-<meta property="og:description" content="Run real Cortex-M0/M3/M4/M7 firmware in a browser tab — Rust CPU + peripheral model in WebAssembly. Networking demos, 492 firmware presets, and DOOM." />
-<meta property="og:image" content="https://danish9661.github.io/stm32-emu/img/shot-landing.png" />
+<meta property="og:title" content="STM32-Emu — Online STM32 Emulator for 54 Chips (F0–N6, Flipper Zero, DOOM)" />
+<meta property="og:description" content="Run real STM32 firmware in a browser tab — 54 chips across F0/F1/F2/F3/F4/F7/G0/G4/H5/H7/L0/L4/L5/U0/U5/WB/C0/N6 (Cortex-M0 to M55) in Rust + WebAssembly. Includes Flipper Zero and DOOM." />
+<meta property="og:image" content="https://stm32-emu.danish9661.me/img/shot-landing.png" />
 <meta name="twitter:card" content="summary_large_image" />
-<meta name="twitter:title" content="STM32-Emu — live console, DOOM, 492 firmware builds" />
-<meta name="twitter:description" content="Run real Cortex-M0/M3/M4/M7 firmware in a browser tab — Rust CPU + peripheral model in WebAssembly. Networking demos, 492 firmware presets, and DOOM." />
-<meta name="twitter:image" content="https://danish9661.github.io/stm32-emu/img/shot-landing.png" />
+<meta name="twitter:title" content="STM32-Emu — Online STM32 Emulator for 54 Chips (F0–N6, Flipper Zero, DOOM)" />
+<meta name="twitter:description" content="Run real STM32 firmware in a browser tab — 54 chips across F0/F1/F2/F3/F4/F7/G0/G4/H5/H7/L0/L4/L5/U0/U5/WB/C0/N6 (Cortex-M0 to M55) in Rust + WebAssembly. Includes Flipper Zero and DOOM." />
+<meta name="twitter:image" content="https://stm32-emu.danish9661.me/img/shot-landing.png" />
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "STM32-Emu",
+  "alternateName": ["STM32 Emulator", "STM32F4 Emulator", "stm32-emu"],
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Any (Web Browser, Node.js)",
+  "url": "https://stm32-emu.danish9661.me/",
+  "codeRepository": "https://github.com/danish9661/stm32-emu",
+  "license": "https://opensource.org/licenses/MIT",
+  "description": "Free open-source STM32 microcontroller emulator in Rust and WebAssembly supporting 54 chips across STM32F0, F1, F2, F3, F4, F7, G0, G4, H5, H7, L0, L4, L5, U0, U5, WB, C0 and N6 (ARM Cortex-M0, M0+, M3, M4, M7, M33, M55). Run unmodified firmware, Flipper Zero (STM32WB55), and DOOM (STM32F407).",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
+}
+</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml" />
 <link rel="icon" href="favicon-32x32.png" sizes="32x32" type="image/png" />
 <link rel="icon" href="favicon-16x16.png" sizes="16x16" type="image/png" />
@@ -164,7 +179,7 @@ footer a { color: var(--dim); }
   <div class="top">
     <div>
       <h2>Run real STM32 firmware in your browser.</h2>
-      <p class="lede">Cortex-M0/M3/M4/M7 cores and their peripherals, emulated in WebAssembly. Pick one of <b>492 firmware builds</b> across 37 chip records, watch it boot over UART, poke its pins — no install, no plugins.</p>
+      <p class="lede">ARM Cortex-M0/M0+/M3/M4/M7/M33/M55 cores and peripherals, emulated in WebAssembly. Pick one of <b>492 firmware builds</b> across <b>54 STM32 chip records</b>, watch it boot over UART, poke its pins — no install, no plugins.</p>
       <div class="actions">
         <a class="btn btn-primary" href="console.html">Open console</a>
         <a class="btn btn-ghost" href="doom.html">Play DOOM</a>
@@ -178,7 +193,7 @@ footer a { color: var(--dim); }
       <dl>
         <div class="row"><dt>Peripherals modeled</dt><dd>71 / 71</dd></div>
         <div class="row"><dt>Firmware builds</dt><dd>492</dd></div>
-        <div class="row"><dt>Chips</dt><dd>M0 · M0+ · M3 · M4 · M7 — 37 records</dd></div>
+        <div class="row"><dt>Chips</dt><dd>M0 · M0+ · M3 · M4 · M7 · M33 · M55 — 54 records</dd></div>
         <div class="row"><dt>DOOM</dt><dd>35 fps</dd></div>
         <div class="row"><dt>Core</dt><dd>Rust → WASM</dd></div>
       </dl>
@@ -211,7 +226,7 @@ footer a { color: var(--dim); }
   </section>
   <section class="block">
     <h3>Reference</h3>
-    <p class="fine">Boards and chips: F401, F411, F407, F407VE/ZE, F429 — sizes, Arduino targets, preset wiring. Networking covers MAC/PHY, filters, VLAN, PTP, WOL and LwIP sockets over the scripted netsim peer or the real gVisor gateway. Bring your own <code>.bin</code>, <code>.hex</code> or <code>.elf</code> — drop it on the console, symbols and watches included.</p>
+    <p class="fine">Supported STM32 families (54 boards): <b>F0</b> (F030, F042, F072), <b>F1</b> (F103C8/CB Blue Pill), <b>F2</b> (F207), <b>F3</b> (F303), <b>F4</b> (F401, F405, F407, F410, F411, F412, F413, F415, F417, F427, F429, F439, F446, F469), <b>F7</b> (F746, F756, F765, F767, F769), <b>G0</b> (G030, G070, G071), <b>G4</b> (G431, G474, G491), <b>H5</b> (H563, H573), <b>H7</b> (H742, H743, H745 dual-core, H750), <b>L0</b> (L052), <b>L4</b> (L432, L476, L496), <b>L5</b> (L552, L562), <b>U0</b> (U031), <b>U5</b> (U575, U585), <b>WB</b> (WB05, WB09, WB55 dual-core), <b>C0</b> (C031), and <b>N6</b> (N657 Cortex-M55). Bring your own <code>.bin</code>, <code>.hex</code> or <code>.elf</code> — drop it on the console, symbols and watches included.</p>
   </section>
 </main>
 <footer>

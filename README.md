@@ -1,4 +1,4 @@
-# STM32-Emu (`stm32-emu`)
+# STM32-Emu (`stm32-emu`) — Open-Source STM32 Emulator in WebAssembly
 
 [![npm version](https://img.shields.io/npm/v/stm32-emu.svg)](https://www.npmjs.com/package/stm32-emu)
 [![npm downloads](https://img.shields.io/npm/dm/stm32-emu.svg)](https://www.npmjs.com/package/stm32-emu)
@@ -6,20 +6,41 @@
 [![CI](https://github.com/danish9661/stm32-emu/actions/workflows/ci.yml/badge.svg)](https://github.com/danish9661/stm32-emu/actions/workflows/ci.yml)
 [![Pages](https://github.com/danish9661/stm32-emu/actions/workflows/pages.yml/badge.svg)](https://github.com/danish9661/stm32-emu/actions/workflows/pages.yml)
 
-> **Status: emulation complete.** All 41 peripheral modules are Detailed
-> (0 Partial), all five board maps verify green (37/37/72/73/59 presets),
-> and the Ethernet descriptor layer (EDFE, TCH/TER + RCH/RER walks, RDES4,
-> backoff probe) plus the Wireshark-validated pcap capture (`a1b2c3d4`,
-> tcpdump-verified DHCP→TCP→HTTP) are in. What remains is product work,
-> not emulation: npm publish, https gateway endpoint, VS Code packaging
-> (see [docs/progress-and-future.md](docs/progress-and-future.md)).
+An open-source **STM32 microcontroller emulator** supporting **54 chips**
+across **STM32F0, F1, F2, F3, F4, F7, G0, G4, H5, H7, L0, L4, L5, U0, U5,
+WB, C0, and N6** (ARM Cortex-M0, M0+, M3, M4, M7, M33, and M55). It
+combines a **Rust CPU core** (WASM-native Thumb-2 interpreter + translator
+with exact Cortex-M exception entry/return and VFPv4-SP FPU) with a
+**Rust peripheral model** (RCC, USART, GPIO, DMA, ETH, CAN/FDCAN, USB,
+I2C, SPI, SDIO/SDMMC, ADC, DAC, TIM, LTDC, FSMC/FMC, QSPI, RTC, CRYP,
+HASH, RNG, NVIC, ...) compiled to WebAssembly — so the whole machine runs
+headless in **Node.js or a browser tab**, with no SDL, no native deps, and
+no hardware.
 
-An STM32F407 microcontroller emulator that runs real Cortex-M4 firmware. It
-combines a **Rust CPU core** (a WASM-native Thumb-2 interpreter with exact
-Cortex-M exception entry/return, including the VFPv4-SP FPU) with a
-**Rust peripheral model** (RCC, USART, GPIO, DMA, ETH, TIM, NVIC, ...) also
-compiled to WASM — so the whole machine runs headless in **Node.js or a
-browser tab**, with no SDL, no native deps, no hardware.
+## Supported STM32 Families (54 Boards)
+
+| Series | Core | Chips included |
+| --- | --- | --- |
+| **STM32F0** | Cortex-M0 | F030R8, F042F6, F072RB |
+| **STM32F1** | Cortex-M3 | F103C8, F103CB (Blue Pill) |
+| **STM32F2** | Cortex-M3 | F207VE |
+| **STM32F3** | Cortex-M4F | F303RE |
+| **STM32F4** | Cortex-M4F | F401CE, F405RG/VG, F407VE/VG, F410RB, F411CE, F412CE, F413ZH, F415OG, F417IG, F427ZG, F429ZI, F439ZI, F446RE, F469II |
+| **STM32F7** | Cortex-M7 | F746ZI, F756ZG, F765II, F767ZI, F769II |
+| **STM32G0** | Cortex-M0+ | G030C8, G070RB, G071RB |
+| **STM32G4** | Cortex-M4F | G431KB, G474RE, G491RE |
+| **STM32H5** | Cortex-M33 | H563ZI, H573 |
+| **STM32H7** | Cortex-M7 (+M4) | H742II, H743ZI, H745ZI (dual-core), H750VB |
+| **STM32L0** | Cortex-M0+ | L052 |
+| **STM32L4** | Cortex-M4F | L432KC, L476RG, L496 |
+| **STM32L5** | Cortex-M33 | L552ZE, L562 |
+| **STM32U0** | Cortex-M0+ | U031 |
+| **STM32U5** | Cortex-M33 | U575ZI, U585AI |
+| **STM32WB** | Cortex-M4F (+M0+) | WB05KZ, WB09KE, WB55RG (dual-core, Flipper Zero) |
+| **STM32C0** | Cortex-M0+ | C031 |
+| **STM32N6** | Cortex-M55 | N657X0 |
+
+See [`FEATURES.md`](FEATURES.md) for the full per-chip peripheral support matrix.
 
 It ships three real networking firmwares (`eth_http`, `eth_dhcp`, `eth_test`)
 that do DHCP + TCP + HTTP against a simulated (or a real gVisor-backed)
@@ -27,17 +48,20 @@ network, a 66-marker Ethernet feature matrix (`eth_feat_test`: PHY/MDIO,
 checksum offload, hash/perfect/SA/DA filtering, VLAN, PTP, WOL, wire
 pacing, deferral/collisions, pause frames, MMC, RBUS — see
 [NETWORKING.md](NETWORKING.md)) plus real LwIP 2.2.1 (`lwip_demo`) and
-MII/RMII pin mirrors (`eth_pins_test`), a browser demo, and a publishable
-npm package.
+MII/RMII pin mirrors (`eth_pins_test`), a browser demo, a Flipper Zero
+browser demo, and a publishable npm package.
 
 ## Live demo
 
 The browser demo deploys to GitHub Pages:
 
-**https://danish9661.github.io/stm32-emu/**
+- **Home:** https://stm32-emu.danish9661.me/
+- **Console (54 boards, 492 presets):** https://stm32-emu.danish9661.me/console.html
+- **Flipper Zero (STM32WB55RG):** https://stm32-emu.danish9661.me/flipper.html
+- **DOOM (STM32F407):** https://stm32-emu.danish9661.me/doom.html
 
 A single console page that starts **idle** — nothing runs until you pick a
-firmware: a preset dropdown with 223 bundled binaries (network demos, a
+firmware: a preset dropdown with **492 bundled binaries** (network demos, a
 bare-metal LED blinker, peripheral/crypto/UART/SPI test binaries), custom
 firmware upload (`.bin`, Intel `.hex`, `.elf` — with loadable RAM segments
 and symbols — plus `.map` for a symbol table), Run/Stop/Reset, a **gateway

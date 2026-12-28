@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- Submit this in Google Search Console: Sitemaps -> add
-     https://danish9661.github.io/stm32-emu/sitemap.xml
+     https://stm32-emu.danish9661.me/sitemap.xml
      Real pages, flat at the build root (pages.yml copies site/* flat):
      the Docusaurus splash (/), the console app (/console.html), and DOOM.
      Everything else under site/ is an asset (wasm, SVD, WAD, JS) and must
@@ -8,53 +8,63 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
         xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
   <url>
-    <loc>https://danish9661.github.io/stm32-emu/</loc>
-    <lastmod>2026-09-27</lastmod>
+    <loc>https://stm32-emu.danish9661.me/</loc>
+    <lastmod>2026-12-28</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
     <image:image>
-      <image:loc>https://danish9661.github.io/stm32-emu/img/shot-landing.png</image:loc>
-      <image:title>STM32F4 Emulator home — spec plate and destinations</image:title>
+      <image:loc>https://stm32-emu.danish9661.me/img/shot-landing.png</image:loc>
+      <image:title>STM32-Emu — Online STM32 Emulator for 54 chips (F0–N6)</image:title>
     </image:image>
   </url>
   <url>
-    <loc>https://danish9661.github.io/stm32-emu/console.html</loc>
-    <lastmod>2026-09-27</lastmod>
+    <loc>https://stm32-emu.danish9661.me/console.html</loc>
+    <lastmod>2026-12-28</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
     <image:image>
-      <image:loc>https://danish9661.github.io/stm32-emu/img/shot-console.png</image:loc>
-      <image:title>Emulator console running the blinky firmware</image:title>
+      <image:loc>https://stm32-emu.danish9661.me/img/shot-console.png</image:loc>
+      <image:title>STM32-Emu browser console running real STM32 firmware</image:title>
     </image:image>
   </url>
   <url>
-    <loc>https://danish9661.github.io/stm32-emu/doom.html</loc>
-    <lastmod>2026-08-14</lastmod>
+    <loc>https://stm32-emu.danish9661.me/flipper.html</loc>
+    <lastmod>2026-12-28</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <image:image>
+      <image:loc>https://stm32-emu.danish9661.me/img/shot-landing.png</image:loc>
+      <image:title>Flipper Zero emulator on STM32WB55RG in the browser</image:title>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://stm32-emu.danish9661.me/doom.html</loc>
+    <lastmod>2026-12-28</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.8</priority>
     <image:image>
-      <image:loc>https://danish9661.github.io/stm32-emu/img/shot-doom.png</image:loc>
+      <image:loc>https://stm32-emu.danish9661.me/img/shot-doom.png</image:loc>
       <image:title>DOOM 1 shareware on the emulated STM32F407</image:title>
     </image:image>
   </url>
   <url>
-    <loc>https://danish9661.github.io/stm32-emu/docs.html</loc>
-    <lastmod>2026-09-27</lastmod>
+    <loc>https://stm32-emu.danish9661.me/docs.html</loc>
+    <lastmod>2026-12-28</lastmod>
     <changefreq>weekly</changefreq>
     <priority>0.7</priority>
     <image:image>
-      <image:loc>https://danish9661.github.io/stm32-emu/img/shot-docs.png</image:loc>
-      <image:title>Documentation index with live guide cards</image:title>
+      <image:loc>https://stm32-emu.danish9661.me/img/shot-docs.png</image:loc>
+      <image:title>STM32-Emu documentation index and per-chip guides</image:title>
     </image:image>
   </url>
   <url>
-    <loc>https://danish9661.github.io/stm32-emu/about.html</loc>
-    <lastmod>2026-09-27</lastmod>
+    <loc>https://stm32-emu.danish9661.me/about.html</loc>
+    <lastmod>2026-12-28</lastmod>
     <changefreq>monthly</changefreq>
     <priority>0.5</priority>
     <image:image>
-      <image:loc>https://danish9661.github.io/stm32-emu/img/shot-console.png</image:loc>
-      <image:title>About the emulator — architecture and firmware coverage</image:title>
+      <image:loc>https://stm32-emu.danish9661.me/img/shot-console.png</image:loc>
+      <image:title>About STM32-Emu — architecture and supported STM32 families</image:title>
     </image:image>
   </url>
 </urlset>

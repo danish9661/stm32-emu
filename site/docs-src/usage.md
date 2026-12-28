@@ -120,9 +120,9 @@ Or in the repo root: `npm run serve`.
 Docs + splash at the site root, emulator UI flat beside them (GitHub
 Pages, CI-deployed — `pages.yml` copies `site/*` to the build root):
 
-- splash: https://danish9661.github.io/stm32-emu/
-- console app: https://danish9661.github.io/stm32-emu/console.html
-- DOOM: https://danish9661.github.io/stm32-emu/doom.html
+- splash: https://stm32-emu.danish9661.me/
+- console app: https://stm32-emu.danish9661.me/console.html
+- DOOM: https://stm32-emu.danish9661.me/doom.html
 
 ### What you get
 
