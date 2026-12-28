@@ -2757,79 +2757,81 @@ impl Cpu {
             if done == 0 && crate::debug_fabric::halted() {
                 break;
             }
-            // Deferred SecureFault (S4, see mem.rs mpu_deny): oldest
-            // fault first, ahead of the MPU channel.
-            if crate::system::secure_fault_pending() {
-                if let Some((bits, addr)) = crate::system::take_secure_fault() {
-                    self.apply_pend_precise();
-                    self.raise_secure(sys, mem, bits, addr);
-                    if self.fault.is_some() {
-                        break;
-                    }
-                    continue;
-                }
-            }
-            // Deferred MPU data fault from the previous instruction (see
-            // mem.rs): raise before fetching the next one. Takes precedence
-            // over new interrupt delivery (the fault is older).
-            // Peek-then-take: three plain loads in the common no-fault
-            // case instead of three atomic swaps (LOCK XCHG on x86); the
-            // take still test-and-consumes, so semantics are identical.
-            if crate::system::mpu_fault_pending() {
-                if let Some((addr, exec)) = crate::system::take_mpu_fault() {
-                    self.apply_pend_precise();
-                    self.raise_memmanage(sys, mem, addr, exec);
-                    // raise_memmanage either takes an exception (continues
-                    // below) or records a loud halt (breaks next check).
-                    if self.fault.is_some() {
-                        break;
-                    }
-                    continue;
-                }
-            }
-            // Same channel for CCR.UNALIGN_TRP: latch UNALIGNED and raise
-            // through the UsageFault/HardFault routing (UsageFaults carry
-            // no fault address register, so only presence matters).
-            if crate::system::align_fault_pending() {
-                if crate::system::take_align_fault().is_some() {
-                    self.apply_pend_precise();
-                    // ARMv6-M strict: no UsageFault vector / UNALIGNED
-                    // latch — straight to HardFault. (usage_target's
-                    // other callers are 32-bit-only arms the exec32
-                    // gate already rejects in strict mode.)
-                    if self.m0_strict {
-                        self.raise_sync(sys, mem, -13);
+            // Single fast-path guard over all deferred fault channels
+            // (SecureFault, MPU, align, bus) so the common no-fault
+            // instruction pays one relaxed byte load instead of four.
+            if crate::system::any_deferred_fault_pending() {
+                // Deferred SecureFault (S4, see mem.rs mpu_deny): oldest
+                // fault first, ahead of the MPU channel.
+                if crate::system::secure_fault_pending() {
+                    if let Some((bits, addr)) = crate::system::take_secure_fault() {
+                        self.apply_pend_precise();
+                        self.raise_secure(sys, mem, bits, addr);
                         if self.fault.is_some() {
                             break;
                         }
                         continue;
                     }
-                    let cfsr = sys.p.read(sys, 0xE000ED28, 4);
-                    sys.p.write(sys, 0xE000ED28, 4, cfsr | (1 << 24));
-                    self.raise_sync(sys, mem, Self::usage_target(sys));
-                    if self.fault.is_some() {
-                        break;
-                    }
-                    continue;
                 }
-            }
-            // Deferred wild access (data path, or a straddling/o2 fetch the
-            // pre-check below could not see): raise with the latched class.
-            // A deferred FETCH refusal into default-XN space (or an
-            // MPU-denied fetch) is MemManage, not BusFault (S6 §227
-            // class F; see `fetch_denied_memmanage`).
-            if crate::system::bus_fault_pending() {
-                if let Some((addr, exec)) = crate::system::take_bus_fault() {
-                    self.apply_pend_precise();
-                    if exec && self.fetch_denied_memmanage(sys, addr) {
-                        self.raise_memmanage(sys, mem, addr, true);
-                    } else {
-                        self.raise_bus(sys, mem, addr, exec);
+                // Deferred MPU data fault from the previous instruction (see
+                // mem.rs): raise before fetching the next one. Takes precedence
+                // over new interrupt delivery (the fault is older).
+                if crate::system::mpu_fault_pending() {
+                    if let Some((addr, exec)) = crate::system::take_mpu_fault() {
+                        self.apply_pend_precise();
+                        self.raise_memmanage(sys, mem, addr, exec);
+                        // raise_memmanage either takes an exception (continues
+                        // below) or records a loud halt (breaks next check).
+                        if self.fault.is_some() {
+                            break;
+                        }
+                        continue;
                     }
-                    if self.fault.is_some() {
-                        break;
+                }
+                // Same channel for CCR.UNALIGN_TRP: latch UNALIGNED and raise
+                // through the UsageFault/HardFault routing (UsageFaults carry
+                // no fault address register, so only presence matters).
+                if crate::system::align_fault_pending() {
+                    if crate::system::take_align_fault().is_some() {
+                        self.apply_pend_precise();
+                        // ARMv6-M strict: no UsageFault vector / UNALIGNED
+                        // latch — straight to HardFault. (usage_target's
+                        // other callers are 32-bit-only arms the exec32
+                        // gate already rejects in strict mode.)
+                        if self.m0_strict {
+                            self.raise_sync(sys, mem, -13);
+                            if self.fault.is_some() {
+                                break;
+                            }
+                            continue;
+                        }
+                        let cfsr = sys.p.read(sys, 0xE000ED28, 4);
+                        sys.p.write(sys, 0xE000ED28, 4, cfsr | (1 << 24));
+                        self.raise_sync(sys, mem, Self::usage_target(sys));
+                        if self.fault.is_some() {
+                            break;
+                        }
+                        continue;
                     }
-                    continue;
+                }
+                // Deferred wild access (data path, or a straddling/o2 fetch the
+                // pre-check below could not see): raise with the latched class.
+                // A deferred FETCH refusal into default-XN space (or an
+                // MPU-denied fetch) is MemManage, not BusFault (S6 §227
+                // class F; see `fetch_denied_memmanage`).
+                if crate::system::bus_fault_pending() {
+                    if let Some((addr, exec)) = crate::system::take_bus_fault() {
+                        self.apply_pend_precise();
+                        if exec && self.fetch_denied_memmanage(sys, addr) {
+                            self.raise_memmanage(sys, mem, addr, true);
+                        } else {
+                            self.raise_bus(sys, mem, addr, exec);
+                        }
+                        if self.fault.is_some() {
+                            break;
+                        }
+                        continue;
+                    }
                 }
             }
             // MDMA linked-list fetch queued by a previous instruction's
@@ -3268,10 +3270,7 @@ impl Cpu {
             // Probes run only under delivery (short-circuit), so polling
             // firmware pays nothing here.
             let pend_any = self.deliver_irqs
-                && !crate::system::secure_fault_pending()
-                && !crate::system::mpu_fault_pending()
-                && !crate::system::align_fault_pending()
-                && !crate::system::bus_fault_pending()
+                && !crate::system::any_deferred_fault_pending()
                 && self.nvic_cell(sys).borrow().any_pending();
             if pend_any {
                 if let Some((irq, ns_inst)) = self.select_pending_inst(sys) {

@@ -174,7 +174,19 @@ pub(crate) fn unalign_trp() -> bool { UNALIGN_TRP.load(Ordering::Relaxed) }
 // (cpu/mod.rs `apply_pend_precise`, S6 class 2), so the stacked frame is
 // precise for single-access instructions. Multi-loads keep the
 // sequential partial state (rsemu binds as it loads).
-static ALIGN_FAULT_VALID: AtomicBool = AtomicBool::new(false);
+// Combined bitmask for all four deferred fault channels (align, bus, mpu,
+// secure). Using a single AtomicU8 lets the CPU run loop test all channels
+// with one relaxed load in the overwhelmingly common no-fault case.
+static PENDING_FAULTS: AtomicU8 = AtomicU8::new(0);
+const FAULT_BIT_ALIGN: u8 = 1 << 0;
+const FAULT_BIT_BUS: u8 = 1 << 1;
+const FAULT_BIT_MPU: u8 = 1 << 2;
+const FAULT_BIT_SECURE: u8 = 1 << 3;
+/// Single hot-path probe covering SecureFault, MPU, align, and bus faults.
+#[inline]
+pub fn any_deferred_fault_pending() -> bool {
+    PENDING_FAULTS.load(Ordering::Relaxed) != 0
+}
 static ALIGN_FAULT_ADDR: AtomicU32 = AtomicU32::new(0);
 /// Monotonic latch counter for the deferred fault channels: bumped on
 /// every SUCCESSFUL pend (first-wins guard passed). Multi-access decoder
@@ -186,25 +198,26 @@ static FAULT_SEQ: AtomicU32 = AtomicU32::new(0);
 pub fn fault_seq() -> u32 { FAULT_SEQ.load(Ordering::Relaxed) }
 fn bump_fault_seq() { FAULT_SEQ.fetch_add(1, Ordering::Relaxed); }
 pub fn pend_align_fault(addr: u32) {
-    if ALIGN_FAULT_VALID.load(Ordering::Relaxed) {
+    if (PENDING_FAULTS.load(Ordering::Relaxed) & FAULT_BIT_ALIGN) != 0 {
         return;
     }
     ALIGN_FAULT_ADDR.store(addr, Ordering::Relaxed);
-    ALIGN_FAULT_VALID.store(true, Ordering::Release);
+    PENDING_FAULTS.fetch_or(FAULT_BIT_ALIGN, Ordering::Release);
     bump_fault_seq();
 }
 pub fn take_align_fault() -> Option<u32> {
-    if ALIGN_FAULT_VALID.swap(false, Ordering::Acquire) {
+    if (PENDING_FAULTS.fetch_and(!FAULT_BIT_ALIGN, Ordering::Acquire) & FAULT_BIT_ALIGN) != 0 {
         Some(ALIGN_FAULT_ADDR.load(Ordering::Relaxed))
     } else {
         None
     }
 }
 /// Non-consuming probe for the hot path: a plain load lets the run loop
-/// skip the swap below when no fault is latched (the overwhelmingly common
-/// case). Semantics unchanged — the take still test-and-consumes.
+/// skip the atomic clear below when no fault is latched (the overwhelmingly
+/// common case). Semantics unchanged — the take still test-and-consumes.
+#[inline]
 pub fn align_fault_pending() -> bool {
-    ALIGN_FAULT_VALID.load(Ordering::Relaxed)
+    (PENDING_FAULTS.load(Ordering::Relaxed) & FAULT_BIT_ALIGN) != 0
 }
 // Deferred bus-fault channel (unmapped access = precise BusFault on
 // silicon): same deferred shape as the MPU/align paths (access completes
@@ -213,28 +226,28 @@ pub fn align_fault_pending() -> bool {
 // routed here — unlisted SVD devices read-as-0 by design (many are
 // documented-reserved; HALs probe them), so only the mem.rs bad-arms
 // (wild memory: null derefs, overruns, gaps) pend.
-static BUS_FAULT_VALID: AtomicBool = AtomicBool::new(false);
 static BUS_FAULT_ADDR: AtomicU32 = AtomicU32::new(0);
 static BUS_FAULT_EXEC: AtomicBool = AtomicBool::new(false);
 pub fn pend_bus_fault(addr: u32, exec: bool) {
-    if BUS_FAULT_VALID.load(Ordering::Relaxed) {
+    if (PENDING_FAULTS.load(Ordering::Relaxed) & FAULT_BIT_BUS) != 0 {
         return;
     }
     BUS_FAULT_ADDR.store(addr, Ordering::Relaxed);
     BUS_FAULT_EXEC.store(exec, Ordering::Relaxed);
-    BUS_FAULT_VALID.store(true, Ordering::Release);
+    PENDING_FAULTS.fetch_or(FAULT_BIT_BUS, Ordering::Release);
     bump_fault_seq();
 }
 pub fn take_bus_fault() -> Option<(u32, bool)> {
-    if BUS_FAULT_VALID.swap(false, Ordering::Acquire) {
+    if (PENDING_FAULTS.fetch_and(!FAULT_BIT_BUS, Ordering::Acquire) & FAULT_BIT_BUS) != 0 {
         Some((BUS_FAULT_ADDR.load(Ordering::Relaxed), BUS_FAULT_EXEC.load(Ordering::Relaxed)))
     } else {
         None
     }
 }
 /// Non-consuming probe for the hot path (see `align_fault_pending`).
+#[inline]
 pub fn bus_fault_pending() -> bool {
-    BUS_FAULT_VALID.load(Ordering::Relaxed)
+    (PENDING_FAULTS.load(Ordering::Relaxed) & FAULT_BIT_BUS) != 0
 }
 // Deferred MPU data-fault channel (see cpu/mod.rs): FlatMemory latches a
 // violation (returning dummy/dropping the access); the run loop raises it
@@ -243,7 +256,6 @@ pub fn bus_fault_pending() -> bool {
 // instruction's, not the dummy-completed successor's. Fault
 // vector/flags/address were always exact; multi-load partials remain
 // sequential (documented in cpu/mod.rs PreciseSnap).
-static MPU_FAULT_VALID: AtomicBool = AtomicBool::new(false);
 static MPU_FAULT_ADDR: AtomicU32 = AtomicU32::new(0);
 static MPU_FAULT_EXEC: AtomicBool = AtomicBool::new(false);
 // Diagnostic latch of the most recent MemManage fault raised by the CPU
@@ -297,46 +309,46 @@ pub fn pend_mpu_fault(addr: u32, exec: bool) {
     // First fault wins: a split access (RAM write32 = 4x write8) pends once
     // per byte; the last byte must not overwrite the faulting address
     // (silicon reports the access; the PPB probe needs the base address).
-    if MPU_FAULT_VALID.load(Ordering::Relaxed) {
+    if (PENDING_FAULTS.load(Ordering::Relaxed) & FAULT_BIT_MPU) != 0 {
         return;
     }
     MPU_FAULT_ADDR.store(addr, Ordering::Relaxed);
     MPU_FAULT_EXEC.store(exec, Ordering::Relaxed);
-    MPU_FAULT_VALID.store(true, Ordering::Release);
+    PENDING_FAULTS.fetch_or(FAULT_BIT_MPU, Ordering::Release);
     bump_fault_seq();
 }
 pub fn take_mpu_fault() -> Option<(u32, bool)> {
-    if MPU_FAULT_VALID.swap(false, Ordering::Acquire) {
+    if (PENDING_FAULTS.fetch_and(!FAULT_BIT_MPU, Ordering::Acquire) & FAULT_BIT_MPU) != 0 {
         Some((MPU_FAULT_ADDR.load(Ordering::Relaxed), MPU_FAULT_EXEC.load(Ordering::Relaxed)))
     } else {
         None
     }
 }
 /// Non-consuming probe for the hot path (see `align_fault_pending`).
+#[inline]
 pub fn mpu_fault_pending() -> bool {
-    MPU_FAULT_VALID.load(Ordering::Relaxed)
+    (PENDING_FAULTS.load(Ordering::Relaxed) & FAULT_BIT_MPU) != 0
 }
 // Deferred SecureFault channel (S4): same one-instruction-deferred shape
 // as the MPU channel — a Non-secure data access to Secure memory completes
 // dummy/dropped and the SecureFault raises before the next fetch. `bits`
 // carries the SFSR pattern (rsemu-cpu-arm `tz::sfsr`, MIT); addr is Some
 // (SFARVALID) for data faults, None for fetch/transition faults.
-static SECURE_FAULT_VALID: AtomicBool = AtomicBool::new(false);
 static SECURE_FAULT_BITS: AtomicU32 = AtomicU32::new(0);
 static SECURE_FAULT_ADDR: AtomicU32 = AtomicU32::new(0);
 static SECURE_FAULT_HAS_ADDR: AtomicBool = AtomicBool::new(false);
 pub fn pend_secure_fault(bits: u32, addr: Option<u32>) {
-    if SECURE_FAULT_VALID.load(Ordering::Relaxed) {
+    if (PENDING_FAULTS.load(Ordering::Relaxed) & FAULT_BIT_SECURE) != 0 {
         return;
     }
     SECURE_FAULT_BITS.store(bits, Ordering::Relaxed);
     SECURE_FAULT_ADDR.store(addr.unwrap_or(0), Ordering::Relaxed);
     SECURE_FAULT_HAS_ADDR.store(addr.is_some(), Ordering::Relaxed);
-    SECURE_FAULT_VALID.store(true, Ordering::Release);
+    PENDING_FAULTS.fetch_or(FAULT_BIT_SECURE, Ordering::Release);
     bump_fault_seq();
 }
 pub fn take_secure_fault() -> Option<(u32, Option<u32>)> {
-    if SECURE_FAULT_VALID.swap(false, Ordering::Acquire) {
+    if (PENDING_FAULTS.fetch_and(!FAULT_BIT_SECURE, Ordering::Acquire) & FAULT_BIT_SECURE) != 0 {
         let a = SECURE_FAULT_ADDR.load(Ordering::Relaxed);
         Some((
             SECURE_FAULT_BITS.load(Ordering::Relaxed),
@@ -347,8 +359,9 @@ pub fn take_secure_fault() -> Option<(u32, Option<u32>)> {
     }
 }
 /// Non-consuming probe for the hot path (see `align_fault_pending`).
+#[inline]
 pub fn secure_fault_pending() -> bool {
-    SECURE_FAULT_VALID.load(Ordering::Relaxed)
+    (PENDING_FAULTS.load(Ordering::Relaxed) & FAULT_BIT_SECURE) != 0
 }
 
 /// Latch MemManage fault state (CFSR MMFSR bits + MMFAR) via read-modify-
@@ -2527,10 +2540,7 @@ mod audio_tests {
 /// init_for_test call this; reset_globals covers the rest.
 pub fn clear_fault_channels() {
     use std::sync::atomic::Ordering::Relaxed;
-    MPU_FAULT_VALID.store(false, Relaxed);
-    ALIGN_FAULT_VALID.store(false, Relaxed);
-    BUS_FAULT_VALID.store(false, Relaxed);
-    SECURE_FAULT_VALID.store(false, Relaxed);
+    PENDING_FAULTS.store(0, Relaxed);
     SECURE_FAULT_BITS.store(0, Relaxed);
     SECURE_FAULT_ADDR.store(0, Relaxed);
     SECURE_FAULT_HAS_ADDR.store(false, Relaxed);
@@ -2600,13 +2610,10 @@ pub fn reset_runtime_state() {
     MPU_ENABLED.store(false, Relaxed);
     ANY_PENDING.store(false, Relaxed);
     CURRENT_SECURE.store(true, Relaxed);
-    SECURE_FAULT_VALID.store(false, Relaxed);
+    PENDING_FAULTS.store(0, Relaxed);
     SECURE_FAULT_BITS.store(0, Relaxed);
     SECURE_FAULT_ADDR.store(0, Relaxed);
     SECURE_FAULT_HAS_ADDR.store(false, Relaxed);
-    MPU_FAULT_VALID.store(false, Relaxed);
-    ALIGN_FAULT_VALID.store(false, Relaxed);
-    BUS_FAULT_VALID.store(false, Relaxed);
     MDMA_LINK_PENDING.store(false, Relaxed);
     GPDMA_LINK_PENDING.store(false, Relaxed);
     ALIF_USB_JOB_PENDING.store(false, Relaxed);
