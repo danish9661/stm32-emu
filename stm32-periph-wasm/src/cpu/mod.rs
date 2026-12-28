@@ -2729,6 +2729,8 @@ impl Cpu {
 
     pub fn run(&mut self, sys: &WasmSystem, mem: &mut FlatMemory, budget: u32) -> u32 {
         let mut done = 0;
+        let trace_on = TRACE_ON.load(Ordering::Relaxed);
+        let tb_on = TB_ACTIVE.load(Ordering::Relaxed);
         // Publish executed-instruction progress to the shared virtual clock
         // in small chunks, so model reads mid-step (polled timer counters,
         // watchdog edges) observe time advancing instead of a frozen count.
@@ -2755,8 +2757,6 @@ impl Cpu {
             if done == 0 && crate::debug_fabric::halted() {
                 break;
             }
-            let trace_on = TRACE_ON.load(Ordering::Relaxed);
-            let tb_on = TB_ACTIVE.load(Ordering::Relaxed);
             // Deferred SecureFault (S4, see mem.rs mpu_deny): oldest
             // fault first, ahead of the MPU channel.
             if crate::system::secure_fault_pending() {
