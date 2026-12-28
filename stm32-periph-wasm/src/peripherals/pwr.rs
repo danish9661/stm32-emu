@@ -480,7 +480,7 @@ impl Peripheral for Pwr {
                 0x00 => self.h5_pmcr,
                 // PMSR: STOPF@5 mirrors the wakeup latch (csr0), SBF@6
                 // the standby latch (csr1).
-                0x04 => (((self.csr & 1) << 5) | (((self.csr >> 1) & 1) << 6)),
+                0x04 => ((self.csr & 1) << 5) | (((self.csr >> 1) & 1) << 6),
                 0x10 => self.h5_voscr,
                 // VOSSR: reset leaf = VOSRDY@3 only (SVD 0x8). After a
                 // VOSCR write settles: VOSRDY + ACTVOSRDY + ACTVOS.
@@ -490,7 +490,7 @@ impl Peripheral for Pwr {
                         v |= 1 << 3;
                         if self.h5_vos_written {
                             v |= 1 << 13;
-                            v |= (((self.h5_voscr >> 4) & 3) << 14);
+                            v |= ((self.h5_voscr >> 4) & 3) << 14;
                         }
                     }
                     v

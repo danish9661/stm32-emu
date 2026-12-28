@@ -1175,7 +1175,7 @@ impl I2c {
             }
             0x08 => { // OAR1: OA1@0-9, OA1MODE@10, OA1EN@15 -> canonical oar1 (addr@7:1)
                 self.wb_oar1 = value;
-                self.oar1 = if value & (1 << 15) != 0 { ((value & 0x7F) << 1) } else { 0 };
+                self.oar1 = if value & (1 << 15) != 0 { (value & 0x7F) << 1 } else { 0 };
             }
             0x0C => { // OAR2: OA2@1-7, OA2MSK@8-10 (mask unmodeled), OA2EN@15
                 self.wb_oar2 = value;

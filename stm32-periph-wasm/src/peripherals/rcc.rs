@@ -1177,7 +1177,7 @@ impl Rcc {
                 if self.ahb1enr & (1 << 21) != 0 { v |= 1 << 0; }  // DMA1EN
                 if self.ahb1enr & (1 << 22) != 0 { v |= 1 << 1; }  // DMA2EN
                 if self.ahb1enr & (1 << 12) != 0 { v |= 1 << 6; }  // CRCEN
-                v |= ((self.ahb1enr & 0x7F) << 17);                // IOPA-G -> canon 0-6
+                v |= (self.ahb1enr & 0x7F) << 17;                // IOPA-G -> canon 0-6
                 if self.ahb1enr & (1 << 7) != 0 { v |= 1 << 16; }  // IOPH -> canon 7
                 v
             }
@@ -2112,7 +2112,7 @@ mod tests {
         assert_ne!(v & (1 << 29), 0, "PLLSAIRDY settles on read, no rewrite");
         wr(&sys, CR, (1 << 26) | (1 << 28)); // RMW rewrite: no restart
         assert_ne!(rd(&sys, CR) & (1 << 27), 0, "RMW rewrite keeps PLLI2SRDY");
-        wr(&sys, CR, (1 << 28)); // PLLI2SON off
+        wr(&sys, CR, 1 << 28); // PLLI2SON off
         let v = rd(&sys, CR);
         assert_eq!(v & (1 << 27), 0, "PLLI2SRDY drops with PLLI2SON");
         assert_ne!(v & (1 << 29), 0, "PLLSAIRDY unaffected");

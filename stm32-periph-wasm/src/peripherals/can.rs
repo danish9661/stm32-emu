@@ -83,7 +83,7 @@ impl FilterPool {
         let fbit = if f.ext {
             (f.id << 3) | (1 << 2)
         } else {
-            (f.id << 21)
+            f.id << 21
         } | (if f.rtr { 1 << 1 } else { 0 });
         if (self.fm1r >> bank) & 1 == 0 {
             // mask mode
@@ -113,7 +113,7 @@ impl FilterPool {
     fn window_mask(lo: usize, hi: usize) -> u32 {
         if lo >= hi { return 0; }
         let hi = hi.min(28);
-        (((1u32 << (hi - lo)) - 1) << lo)
+        ((1u32 << (hi - lo)) - 1) << lo
     }
 
 }
@@ -490,7 +490,7 @@ impl Can {
         mx.tir = if f.ext {
             (f.id << 3) | (1 << 2) | (if f.rtr { 1 << 1 } else { 0 })
         } else {
-            (f.id << 21) | (if f.rtr { 1 << 1 } else { 0 })
+            f.id << 21 | (if f.rtr { 1 << 1 } else { 0 })
         };
         mx.tdtr = f.dlc as u32 | (if f.fd { 1 << 16 } else { 0 }); // FDF
         if f.fd {

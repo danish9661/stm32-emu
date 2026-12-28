@@ -895,7 +895,7 @@ mod tests {
         // Pull input on CRL pin0: CNF=10 nibble 0x8; ODR bit0 selects
         // pull-down (0) then pull-up (1) in canonical PUPDR.
         wr(&sys, c + 0x00, 0x4444_4448);
-        wr(&sys, c + 0x0C, (1 << 13)); // bit0=0 -> pull-down
+        wr(&sys, c + 0x0C, 1 << 13); // bit0=0 -> pull-down
         {
             let mut checked = false;
             for s in sys.p.peripherals.iter() {

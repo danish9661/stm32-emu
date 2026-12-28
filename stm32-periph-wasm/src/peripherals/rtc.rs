@@ -25,7 +25,7 @@ fn bcd_inc_tr(tr: u32) -> u32 {
     let (new_sec, carry_sec) = bcd_add(sec, 1, 0x59);
     let (new_min, carry_min) = if carry_sec { bcd_add(min, 1, 0x59) } else { (min, false) };
     let (new_hr, _) = if carry_min { bcd_add(hr, 1, 0x23) } else { (hr, false) };
-    ((tr & 0xFF00_0000) | (new_hr << 16) | (new_min << 8) | new_sec)
+    (tr & 0xFF00_0000) | (new_hr << 16) | (new_min << 8) | new_sec
 }
 
 /// BCD TR minus one second (SHIFTR borrow path): 00 seconds borrows a
@@ -45,7 +45,7 @@ fn bcd_dec_tr(tr: u32) -> u32 {
     } else {
         (59, 59, if h > 0 { h - 1 } else { 23 })
     };
-    ((tr & 0xFF00_0000) | ((to_bcd(nh) & 0x3F) << 16) | (to_bcd(nm) << 8) | to_bcd(ns))
+    (tr & 0xFF00_0000) | ((to_bcd(nh) & 0x3F) << 16) | (to_bcd(nm) << 8) | to_bcd(ns)
 }
 
 fn bcd_match(tr_bcd: u32, alarm_bcd: u32, mask_bits: u32) -> bool {

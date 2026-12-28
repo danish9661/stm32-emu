@@ -1,6 +1,5 @@
 use crate::system::{System, instruction_count, adc_get_override};
 use super::Peripheral;
-use std::sync::atomic::Ordering;
 
 fn adc_rand() -> u32 {
     let n = instruction_count();
@@ -563,7 +562,7 @@ impl Adc {
         let elapsed = n.saturating_sub(self.last_conv_start);
         if elapsed > 12 {
             let smp = if self.sqr3 & 0x1F < 7 {
-                (self.smpr2 & 0x7)
+                self.smpr2 & 0x7
             } else {
                 (self.smpr1 & 0x7) >> ((self.sqr3 & 0x1F) % 6 * 3)
             };

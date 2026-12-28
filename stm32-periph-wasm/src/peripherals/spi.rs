@@ -556,7 +556,7 @@ pub fn register_cs_callbacks(&mut self, gpio: &mut GpioPorts) {
                     let qb = self.h7_rx_bytes();
                     if qb == 0 && self.rx_pending {
                         // legacy slave-clock pending (single rx_buffer)
-                        ((self.h7_frame_bits().max(1) + 7) / 8)
+                        (self.h7_frame_bits().max(1) + 7) / 8
                     } else {
                         qb
                     }
