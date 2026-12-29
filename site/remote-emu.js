@@ -416,7 +416,7 @@ export async function createRemoteEmulator(url, opts = {}) {
             return request(MSG.SET_FPREG, new Uint8Array([32]), packU32(v)).then(() => {});
         },
 
-        loadImage(flash, extraMem) {
+        loadImage(flash, _extraMem) {
             const f = flash instanceof Uint8Array ? flash : new Uint8Array(flash);
             lastFirmware = { flash: new Uint8Array(f) };  // cache for reconnect
             return request(MSG.LOAD_IMAGE, packU32(f.length), f).then(() => {});

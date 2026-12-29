@@ -18,6 +18,7 @@ import { createSTM32F407, createNetSim, FIRMWARES } from '../index.mjs';
 
 const args = process.argv.slice(2);
 let fwList = ['blinky', 'eth_http'];
+let chipOverride = null;
 let budget = 8_000_000;
 let stepSize = 200_000;
 let rounds = 1;
@@ -28,6 +29,7 @@ let topN = 5;
 for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--fw') fwList = String(args[++i] || '').split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a === '--chip') chipOverride = String(args[++i] || '').toLowerCase();
     else if (a === '--inst') budget = Math.max(1000, Number(args[++i]) | 0);
     else if (a === '--step') stepSize = Math.max(1000, Number(args[++i]) | 0);
     else if (a === '--rounds') rounds = Math.max(1, Number(args[++i]) | 0);
@@ -38,6 +40,7 @@ for (let i = 0; i < args.length; i++) {
     else if (a === '--help' || a === '-h') {
         console.log(`Usage: node tools/profile_speed.mjs [options]
   --fw <list>         comma-separated FIRMWARES keys (default: blinky,eth_http)
+  --chip <key>        override target chip for all runs (default: auto-infer)
   --inst <N>          instruction budget per run (default: 8000000)
   --step <N>          instructions per emu.step() call (default: 200000)
   --rounds <N>        repetitions per mode (median reported, default: 1)
@@ -46,6 +49,30 @@ for (let i = 0; i < args.length; i++) {
   --json              emit machine-readable JSON`);
         process.exit(0);
     }
+}
+
+const SUFFIX_CHIP = [
+    ['_f401', 'stm32f401'],
+    ['_f411', 'stm32f411'],
+    ['_f429', 'stm32f429'],
+    ['_f407ve', 'stm32f407ve'],
+    ['_f407ze', 'stm32f407ve'],
+    ['_f446', 'stm32f446re'],
+    ['_f412', 'stm32f412ce'],
+    ['_f417', 'stm32f417ig'],
+    ['_f469', 'stm32f469i'],
+    ['_f413', 'stm32f413zh'],
+    ['_f405', 'stm32f405rg'],
+];
+
+function resolveChipForFw(fwKey, fw) {
+    if (chipOverride) return chipOverride;
+    if (fw.chip) return String(fw.chip).toLowerCase();
+    for (const [suf, chip] of SUFFIX_CHIP) {
+        if (fwKey.includes(suf)) return chip;
+    }
+    if (fwKey === 'dma2d_test' || fwKey === 'ltdc_test') return 'stm32f429';
+    return 'stm32f407';
 }
 
 function pct(sorted, p) {
@@ -71,6 +98,7 @@ function topEntries(map, n) {
 async function runOnce(fwKey, useTb) {
     const fw = FIRMWARES[fwKey];
     if (!fw) throw new Error(`unknown firmware '${fwKey}'`);
+    const chip = resolveChipForFw(fwKey, fw);
     const isEth = fwKey.startsWith('eth');
     let emu = null;
     const sim = isEth ? createNetSim() : null;
@@ -83,7 +111,7 @@ async function runOnce(fwKey, useTb) {
 
     emu = await createSTM32F407({
         firmware: fwKey,
-        chip: fw.chip || 'stm32f407',
+        chip,
         enable_irqs: isEth ? false : true,
         tb: useTb,
         ...(onTx ? { onTx } : {}),
@@ -94,6 +122,7 @@ async function runOnce(fwKey, useTb) {
     let totalInst = 0;
     let steps = 0;
     let lastInst = 0;
+    let stopped = false;
     const t0 = performance.now();
     try {
         while (remaining > 0) {
@@ -107,7 +136,7 @@ async function runOnce(fwKey, useTb) {
             remaining -= delta > 0 ? delta : take;
             steps++;
             emu.drainUart();
-            if (r.stopped) break;
+            if (r.stopped) { stopped = true; break; }
         }
         const wallMs = performance.now() - t0;
         const mips = wallMs > 0 ? totalInst / (wallMs * 1000) : 0;
@@ -116,9 +145,11 @@ async function runOnce(fwKey, useTb) {
         const diag = typeof emu.tbDiag === 'function' ? emu.tbDiag() : null;
         return {
             fw: fwKey,
+            chip,
             mode: useTb ? 'tb' : 'interp',
             inst: totalInst,
             steps,
+            stopped,
             wallMs,
             mips,
             p50Ms: pct(stepMs, 50),
@@ -171,6 +202,7 @@ async function profileFirmware(fwKey) {
     }
     return {
         fw: fwKey,
+        chip: tbSample.chip,
         tb: tbSample,
         interp: interpSample,
         speedup: interpSample && interpSample.medianMips > 0
@@ -191,12 +223,17 @@ if (asJson) {
     console.log('Note: Node MIPS are diagnostic only; page-side Chrome is the headline metric.\n');
     for (const r of results) {
         const t = r.tb;
+        if (t.stopped && t.inst < Math.min(budget, stepSize)) {
+            console.log(`[${r.fw} @ ${r.chip}] STOPPED early at ${t.inst} inst (${t.wallMs.toFixed(1)} ms)`);
+            continue;
+        }
         const line = [
-            `[${r.fw}]`,
+            `[${r.fw} @ ${r.chip}]`,
             `TB: ${t.medianMips.toFixed(1)} MIPS (${t.wallMs.toFixed(1)} ms, p50=${t.p50Ms.toFixed(2)} p95=${t.p95Ms.toFixed(2)} p99=${t.p99Ms.toFixed(2)} ms)`,
         ];
         if (r.interp) {
-            line.push(`| Interp: ${r.interp.medianMips.toFixed(1)} MIPS | Speedup: ${r.speedup.toFixed(2)}x`);
+            const flag = r.interp.medianMips > 2000 ? ' (spin-fusion bulk-charge)' : '';
+            line.push(`| Interp: ${r.interp.medianMips.toFixed(1)} MIPS${flag} | Speedup: ${r.speedup.toFixed(2)}x`);
         }
         console.log(line.join(' '));
         if (t.tb) {

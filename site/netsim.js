@@ -30,8 +30,6 @@ export function createNetSim({ log = () => {} } = {}) {
         }
     };
     let srvSeq = 0x10000000; // server ISN
-    let clientSeq = 0;       // learned from the client SYN
-    let lastMsgType = 0;
 
     const stats = { tx: 0, rx: 0, dhcpOffers: 0, dhcpAcks: 0, synAcks: 0, httpResponses: 0 };
 
@@ -120,7 +118,7 @@ export function createNetSim({ log = () => {} } = {}) {
     let echoSeq = 0x20000000; // TCP-echo server ISN
     // TCP-server-test client role (lwip_demo listens on 7): fixed sport,
     // connects when the firmware sends a UDP trigger to port 5004.
-    let cliSport = 5005, cliSeq = 0x30000000, cliSrvIss = 0, cliFwIp = null;
+    let cliSport = 5005, cliSeq = 0x30000000, cliFwIp = null;
     let igmpReports = 0; // eth_adv IGMP phase: 1st report -> query, 2nd -> + traffic
     // eth_adv peers (dedicated server ports 5010-5018): per-port server
     // ISN + per-port noticed MSS (the guest SYN option is parsed at SYN
@@ -296,7 +294,6 @@ export function createNetSim({ log = () => {} } = {}) {
                     o += olen + 2;
                 }
                 clientMac = Array.from(dhcp.subarray(28, 34));
-                lastMsgType = mt;
                 if (mt === 1) { // Discover -> Offer
                     stats.dhcpOffers++;
                     const xid = ((dhcp[4] << 24) | (dhcp[5] << 16) | (dhcp[6] << 8) | dhcp[7]) >>> 0;
@@ -698,9 +695,8 @@ export function createNetSim({ log = () => {} } = {}) {
                 const ipTot = (frame[16] << 8) | frame[17];
                 const dlen = Math.max(0, Math.min(frame.length - ipStart - th, ipTot - (ipStart - 14) - th));
                 if ((fl & 0x12) === 0x12) { // SYN-ACK: ACK it, then send data
-                    cliSrvIss = seq;
                     const ack = seq + 1;
-                    const payload = new TextEncoder().encode('SRV');
+                    const payload = textEncoder.encode('SRV');
                     log('TCP client: SYN-ACK -> ACK + data');
                     replies.push(tcpSeg(cliSport, 7, 0x10, cliSeq + 1, ack, null, srcIp));
                     replies.push(tcpSeg(cliSport, 7, 0x18, cliSeq + 1, ack, payload, srcIp));
@@ -757,7 +753,6 @@ export function createNetSim({ log = () => {} } = {}) {
             const dlen = Math.max(0, Math.min(frame.length - ipStart - th, ipTot - (ipStart - 14) - th));
 
             if (fl === 0x02) { // SYN
-                clientSeq = seq;
                 stats.synAcks++;
                 log('TCP SYN -> SYN-ACK (seq=' + seq + ')');
                 replies.push(tcpFrame(0x12, srvSeq, seq + 1, null));
@@ -766,7 +761,7 @@ export function createNetSim({ log = () => {} } = {}) {
                 const ack = seq + dlen;
                 log('HTTP GET (' + dlen + 'B) -> ACK + 200 response');
                 replies.push(tcpFrame(0x10, srvSeq, ack, null));
-                replies.push(tcpFrame(0x19, srvSeq, ack, new TextEncoder().encode(HTTP_BODY))); // PSH|ACK|FIN
+                replies.push(tcpFrame(0x19, srvSeq, ack, textEncoder.encode(HTTP_BODY))); // PSH|ACK|FIN
                 stats.httpResponses++;
             }
             return replies;
