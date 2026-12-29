@@ -59,6 +59,7 @@ const HCI_READ_LOCAL_VERSION: u16 = 0x1001;
 const HCI_READ_LOCAL_COMMANDS: u16 = 0x1002;
 const HCI_READ_LOCAL_FEATURES: u16 = 0x1003;
 const HCI_READ_BD_ADDR: u16 = 0x1009;
+const HCI_READ_RSSI: u16 = 0x1405;
 const HCI_LE_SET_EVENT_MASK: u16 = 0x2001;
 const HCI_LE_READ_BUFFER_SIZE: u16 = 0x2002;
 const HCI_LE_READ_LOCAL_FEATURES: u16 = 0x2003;
@@ -89,14 +90,24 @@ const HCI_LE_READ_PHY: u16 = 0x2030;
 const HCI_LE_SET_DEFAULT_PHY: u16 = 0x2031;
 const HCI_LE_SET_PHY: u16 = 0x2032;
 
+// LE Meta subevents
+const LE_META_CONN_COMPLETE: u8 = 0x01;
+const LE_META_ADV_REPORT: u8 = 0x02;
+const LE_META_CONN_UPDATE_COMPLETE: u8 = 0x03;
+const LE_META_READ_REMOTE_FEATURES_COMPLETE: u8 = 0x04;
+const LE_META_DATA_LENGTH_CHANGE: u8 = 0x07;
+const LE_META_PHY_UPDATE_COMPLETE: u8 = 0x0c;
+
 // ST ACI Vendor opcodes
 const ACI_HAL_WRITE_CONFIG_DATA: u16 = 0xfc0c;
 const ACI_HAL_READ_CONFIG_DATA: u16 = 0xfc0d;
 const ACI_HAL_SET_TX_POWER_LEVEL: u16 = 0xfc0f;
+const ACI_HAL_GET_LINK_STATUS: u16 = 0xfc17;
 const ACI_GAP_SET_NON_DISCOVERABLE: u16 = 0xfc81;
 const ACI_GAP_SET_DISCOVERABLE: u16 = 0xfc83;
 const ACI_GAP_SET_IO_CAPABILITY: u16 = 0xfc85;
 const ACI_GAP_SET_AUTH_REQUIREMENT: u16 = 0xfc86;
+const ACI_GAP_TERMINATE: u16 = 0xfc88;
 const ACI_GAP_INIT: u16 = 0xfc8a;
 const ACI_GAP_UPDATE_ADV_DATA: u16 = 0xfc8e;
 const ACI_GAP_CONFIGURE_WHITELIST: u16 = 0xfc92;
@@ -105,8 +116,16 @@ const ACI_GATT_ADD_SERVICE: u16 = 0xfd02;
 const ACI_GATT_ADD_CHAR: u16 = 0xfd04;
 const ACI_GATT_ADD_CHAR_DESC: u16 = 0xfd05;
 const ACI_GATT_UPDATE_CHAR_VALUE: u16 = 0xfd06;
+const ACI_GATT_READ_HANDLE_VALUE: u16 = 0xfd18;
 
 const MAX_H4_TX_QUEUE: usize = 64;
+
+#[derive(Clone, Debug, Default)]
+pub struct GattChar {
+    pub handle: u16,
+    pub max_len: usize,
+    pub value: Vec<u8>,
+}
 
 /// Memory + IPCC transport abstraction so `Wb55BleCore` is testable standalone.
 pub trait Wb55Bus {
@@ -133,11 +152,21 @@ pub struct Wb55BleCore {
     reinit_ready_at_ms: f64,
     reinit_pulses_left: u8,
     bd_addr: [u8; 6], // LE byte order
+    pub random_addr: [u8; 6],
+    pub adv_interval_min: u16,
+    pub adv_interval_max: u16,
+    pub adv_type: u8,
+    pub own_addr_type: u8,
+    pub scan_type: u8,
+    pub scan_interval: u16,
+    pub scan_window: u16,
     adv_data: Vec<u8>,
     scan_rsp_data: Vec<u8>,
     config_data: HashMap<u8, Vec<u8>>,
     white_list: HashSet<(u8, [u8; 6])>,
     connected_handles: HashSet<u16>,
+    gatt_services: Vec<u16>,
+    gatt_chars: HashMap<u16, GattChar>,
     next_conn_handle: u16,
     next_gatt_handle: u16,
     suggested_max_tx_octets: u16,
@@ -170,11 +199,21 @@ impl Default for Wb55BleCore {
             reinit_ready_at_ms: 0.0,
             reinit_pulses_left: 0,
             bd_addr: [0x21, 0x7a, 0x3f, 0x42, 0xe1, 0x80], // 80:E1:42:3F:7A:21 (ST OUI)
+            random_addr: [0u8; 6],
+            adv_interval_min: 0x0800,
+            adv_interval_max: 0x0800,
+            adv_type: 0x00,
+            own_addr_type: 0x00,
+            scan_type: 0x00,
+            scan_interval: 0x0010,
+            scan_window: 0x0010,
             adv_data: Vec::new(),
             scan_rsp_data: Vec::new(),
             config_data: HashMap::new(),
             white_list: HashSet::new(),
             connected_handles: HashSet::new(),
+            gatt_services: Vec::new(),
+            gatt_chars: HashMap::new(),
             next_conn_handle: 0x0040,
             next_gatt_handle: 0x0010,
             suggested_max_tx_octets: 251,
@@ -211,6 +250,38 @@ impl Wb55BleCore {
 
     pub fn take_h4_tx(&mut self) -> Vec<u8> {
         self.h4_tx_queue.pop_front().unwrap_or_default()
+    }
+
+    /// Read the stored value of a GATT characteristic by attribute handle.
+    pub fn gatt_read_char_value(&self, handle: u16) -> Option<&[u8]> {
+        self.gatt_chars.get(&handle).map(|c| c.value.as_slice())
+    }
+
+    /// Inject a structured BLE LE Advertising Report event into Core1 via H4 RX.
+    /// Returns `true` if accepted (note: dropped cleanly if not scanning).
+    pub fn inject_adv_report(
+        &mut self,
+        bus: &mut dyn Wb55Bus,
+        addr_type: u8,
+        addr_le: [u8; 6],
+        rssi_dbm: i8,
+        adv_data: &[u8],
+    ) -> bool {
+        let dlen = adv_data.len().min(31);
+        let payload_len = 1 + 1 + 1 + 6 + 1 + dlen + 1;
+        let mut h4 = Vec::with_capacity(3 + payload_len);
+        h4.push(TL_BLEEVT_PKT_TYPE);
+        h4.push(HCI_EVT_LE_META);
+        h4.push(payload_len as u8);
+        h4.push(LE_META_ADV_REPORT);
+        h4.push(0x01); // Num_Reports = 1
+        h4.push(0x00); // Event_Type = ADV_IND
+        h4.push(addr_type & 0x03);
+        h4.extend_from_slice(&addr_le);
+        h4.push(dlen as u8);
+        h4.extend_from_slice(&adv_data[..dlen]);
+        h4.push(rssi_dbm as u8);
+        self.push_h4_rx(bus, &h4)
     }
 
     fn emit_h4_tx(&mut self, frame: Vec<u8>) {
@@ -545,7 +616,7 @@ impl Wb55BleCore {
             return;
         }
 
-        if opcode == HCI_DISCONNECT && params.len() >= 2 {
+        if (opcode == HCI_DISCONNECT || opcode == ACI_GAP_TERMINATE) && params.len() >= 2 {
             let handle = (params[0] as u16) | ((params[1] as u16) << 8);
             let reason = if params.len() >= 3 { params[2] } else { 0x16 };
             self.connected_handles.remove(&handle);
@@ -559,6 +630,71 @@ impl Wb55BleCore {
             bus.ipcc_c2_clear(IPCC_CH_BLE_BIT);
             self.push_ble_event(bus, HCI_EVT_CMD_STATUS, &[0x00, 0x01, (opcode & 0xff) as u8, (opcode >> 8) as u8]);
             self.push_ble_event(bus, HCI_EVT_ENCRYPTION_CHANGE, &[0x00, params[0], params[1], 0x01]);
+            return;
+        }
+
+        if opcode == HCI_LE_READ_REMOTE_FEATURES && params.len() >= 2 {
+            bus.ipcc_c2_clear(IPCC_CH_BLE_BIT);
+            self.push_ble_event(bus, HCI_EVT_CMD_STATUS, &[0x00, 0x01, (opcode & 0xff) as u8, (opcode >> 8) as u8]);
+            let mut rf = vec![0u8; 12];
+            rf[0] = LE_META_READ_REMOTE_FEATURES_COMPLETE;
+            rf[1] = 0x00; // status = success
+            rf[2] = params[0];
+            rf[3] = params[1];
+            rf[4] = 0xff; // LE Encryption | Conn Params | Ext Reject | Slave-Init | Ping | DLE | Privacy | Ext Scan
+            rf[5] = 0x01; // LE 2M PHY
+            self.push_ble_event(bus, HCI_EVT_LE_META, &rf);
+            return;
+        }
+
+        if opcode == HCI_LE_CONNECTION_UPDATE && params.len() >= 10 {
+            bus.ipcc_c2_clear(IPCC_CH_BLE_BIT);
+            self.push_ble_event(bus, HCI_EVT_CMD_STATUS, &[0x00, 0x01, (opcode & 0xff) as u8, (opcode >> 8) as u8]);
+            let mut cu = vec![0u8; 10];
+            cu[0] = LE_META_CONN_UPDATE_COMPLETE;
+            cu[1] = 0x00; // status = success
+            cu[2] = params[0];
+            cu[3] = params[1];
+            cu[4] = params[4]; // interval max low
+            cu[5] = params[5]; // interval max high
+            cu[6] = params[6]; // latency low
+            cu[7] = params[7]; // latency high
+            cu[8] = params[8]; // supervision timeout low
+            cu[9] = params[9]; // supervision timeout high
+            self.push_ble_event(bus, HCI_EVT_LE_META, &cu);
+            return;
+        }
+
+        if opcode == HCI_LE_SET_PHY && params.len() >= 5 {
+            let tx_phy = if (params[3] & 0x02) != 0 { 2 } else { 1 };
+            let rx_phy = if (params[4] & 0x02) != 0 { 2 } else { 1 };
+            self.default_tx_phys = tx_phy;
+            self.default_rx_phys = rx_phy;
+            bus.ipcc_c2_clear(IPCC_CH_BLE_BIT);
+            self.push_ble_event(bus, HCI_EVT_CMD_STATUS, &[0x00, 0x01, (opcode & 0xff) as u8, (opcode >> 8) as u8]);
+            let pu = [LE_META_PHY_UPDATE_COMPLETE, 0x00, params[0], params[1], tx_phy, rx_phy];
+            self.push_ble_event(bus, HCI_EVT_LE_META, &pu);
+            return;
+        }
+
+        if opcode == HCI_LE_SET_DATA_LENGTH && params.len() >= 6 {
+            let tx_octets = ((params[2] as u16) | ((params[3] as u16) << 8)).clamp(27, 251);
+            let tx_time = ((params[4] as u16) | ((params[5] as u16) << 8)).clamp(328, 17040);
+            self.suggested_max_tx_octets = tx_octets;
+            self.suggested_max_tx_time = tx_time;
+            let ret = [0x00, params[0], params[1]];
+            let cc = [1, (opcode & 0xff) as u8, (opcode >> 8) as u8, ret[0], ret[1], ret[2]];
+            bus.ipcc_c2_clear(IPCC_CH_BLE_BIT);
+            self.push_ble_event(bus, HCI_EVT_CMD_COMPLETE, &cc);
+            let dlc = [
+                LE_META_DATA_LENGTH_CHANGE,
+                params[0], params[1],
+                (tx_octets & 0xff) as u8, (tx_octets >> 8) as u8,
+                (tx_time & 0xff) as u8, (tx_time >> 8) as u8,
+                (tx_octets & 0xff) as u8, (tx_octets >> 8) as u8,
+                (tx_time & 0xff) as u8, (tx_time >> 8) as u8,
+            ];
+            self.push_ble_event(bus, HCI_EVT_LE_META, &dlc);
             return;
         }
 
@@ -764,15 +900,15 @@ impl Wb55BleCore {
             HCI_RESET => {
                 self.advertising = false;
                 self.scanning = false;
+                self.random_addr = [0u8; 6];
+                self.adv_data.clear();
+                self.scan_rsp_data.clear();
                 self.connected_handles.clear();
                 self.white_list.clear();
                 vec![0x00]
             }
             HCI_SET_EVENT_MASK
             | HCI_LE_SET_EVENT_MASK
-            | HCI_LE_SET_RANDOM_ADDR
-            | HCI_LE_SET_ADV_PARAMS
-            | HCI_LE_SET_SCAN_PARAMS
             | HCI_LE_CREATE_CONNECTION_CANCEL
             | HCI_LE_CONNECTION_UPDATE
             | HCI_LE_READ_REMOTE_FEATURES
@@ -780,8 +916,34 @@ impl Wb55BleCore {
             | ACI_GAP_SET_IO_CAPABILITY
             | ACI_GAP_SET_AUTH_REQUIREMENT
             | ACI_GAP_CONFIGURE_WHITELIST
-            | ACI_GATT_INIT
-            | ACI_GATT_UPDATE_CHAR_VALUE => vec![0x00],
+            | ACI_GATT_INIT => vec![0x00],
+            HCI_LE_SET_RANDOM_ADDR => {
+                if params.len() >= 6 {
+                    self.random_addr.copy_from_slice(&params[..6]);
+                }
+                vec![0x00]
+            }
+            HCI_LE_SET_ADV_PARAMS => {
+                if params.len() >= 6 {
+                    self.adv_interval_min = (params[0] as u16) | ((params[1] as u16) << 8);
+                    self.adv_interval_max = (params[2] as u16) | ((params[3] as u16) << 8);
+                    self.adv_type = params[4];
+                    self.own_addr_type = params[5];
+                }
+                vec![0x00]
+            }
+            HCI_LE_SET_SCAN_PARAMS => {
+                if params.len() >= 5 {
+                    self.scan_type = params[0];
+                    self.scan_interval = (params[1] as u16) | ((params[2] as u16) << 8);
+                    self.scan_window = (params[3] as u16) | ((params[4] as u16) << 8);
+                }
+                vec![0x00]
+            }
+            HCI_READ_RSSI => {
+                let (h0, h1) = if params.len() >= 2 { (params[0], params[1]) } else { (0x40, 0x00) };
+                vec![0x00, h0, h1, (-45i8) as u8]
+            }
             HCI_READ_LOCAL_VERSION => vec![0x00, 0x09, 0x01, 0x00, 0x09, 0x30, 0x00, 0x01, 0x00],
             HCI_READ_LOCAL_COMMANDS => vec![0x00; 65],
             HCI_READ_LOCAL_FEATURES => vec![0x00, 0x00, 0x00, 0x00, 0x00, 0x60, 0x00, 0x00, 0x00],
@@ -934,10 +1096,108 @@ impl Wb55BleCore {
                 }
                 vec![0x00]
             }
-            ACI_GATT_ADD_SERVICE | ACI_GATT_ADD_CHAR | ACI_GATT_ADD_CHAR_DESC => {
+            ACI_HAL_GET_LINK_STATUS => {
+                // Status + 8 link status bytes + 8 × u16 connection handles (LE)
+                let mut out = vec![0x00; 1 + 8 + 16];
+                let mut handles: Vec<u16> = self.connected_handles.iter().copied().collect();
+                handles.sort_unstable();
+                for (i, &h) in handles.iter().take(8).enumerate() {
+                    out[1 + i] = 0x05; // Connected as peripheral
+                    let b = h.to_le_bytes();
+                    out[9 + i * 2] = b[0];
+                    out[9 + i * 2 + 1] = b[1];
+                }
+                out
+            }
+            ACI_GATT_ADD_SERVICE => {
+                let h = self.next_gatt_handle;
+                self.next_gatt_handle += 1;
+                self.gatt_services.push(h);
+                vec![0x00, (h & 0xff) as u8, (h >> 8) as u8]
+            }
+            ACI_GATT_ADD_CHAR => {
+                let h = self.next_gatt_handle;
+                self.next_gatt_handle += 2; // attr handle + value handle
+                // ST ACI_GATT_ADD_CHAR: svc_h(2), uuid_type(1), uuid(2 or 16), char_val_len(2)
+                let uuid_len = if params.len() >= 3 && params[2] == 0x02 { 16 } else { 2 };
+                let len_off = 3 + uuid_len;
+                let max_len = if params.len() >= len_off + 2 {
+                    ((params[len_off] as usize) | ((params[len_off + 1] as usize) << 8)).min(512)
+                } else {
+                    20
+                };
+                self.gatt_chars.insert(
+                    h,
+                    GattChar {
+                        handle: h,
+                        max_len,
+                        value: Vec::new(),
+                    },
+                );
+                vec![0x00, (h & 0xff) as u8, (h >> 8) as u8]
+            }
+            ACI_GATT_ADD_CHAR_DESC => {
                 let h = self.next_gatt_handle;
                 self.next_gatt_handle += 1;
                 vec![0x00, (h & 0xff) as u8, (h >> 8) as u8]
+            }
+            ACI_GATT_UPDATE_CHAR_VALUE => {
+                // ST ACI_GATT_UPDATE_CHAR_VALUE: svc_h(2), char_h(2), val_off(1), val_len(1), value(...)
+                if params.len() >= 6 {
+                    let char_h = (params[2] as u16) | ((params[3] as u16) << 8);
+                    let val_off = params[4] as usize;
+                    let val_len = params[5] as usize;
+                    if params.len() >= 6 + val_len {
+                        let data = &params[6..6 + val_len];
+                        let entry = self.gatt_chars.entry(char_h).or_insert_with(|| GattChar {
+                            handle: char_h,
+                            max_len: val_off + val_len,
+                            value: Vec::new(),
+                        });
+                        if entry.value.len() < val_off + val_len {
+                            entry.value.resize(val_off + val_len, 0);
+                        }
+                        entry.value[val_off..val_off + val_len].copy_from_slice(data);
+                    }
+                }
+                vec![0x00]
+            }
+            ACI_GATT_READ_HANDLE_VALUE => {
+                // ST ACI_GATT_READ_HANDLE_VALUE: attr_h(2), offset(2), data_len_to_read(2)
+                let attr_h = if params.len() >= 2 {
+                    (params[0] as u16) | ((params[1] as u16) << 8)
+                } else {
+                    0
+                };
+                let offset = if params.len() >= 4 {
+                    (params[2] as usize) | ((params[3] as usize) << 8)
+                } else {
+                    0
+                };
+                let max_read = if params.len() >= 6 {
+                    (params[4] as usize) | ((params[5] as usize) << 8)
+                } else {
+                    251
+                };
+                if let Some(ch) = self.gatt_chars.get(&attr_h) {
+                    let total = ch.value.len();
+                    let slice = if offset < total {
+                        let end = (offset + max_read).min(total).min(offset + 240);
+                        &ch.value[offset..end]
+                    } else {
+                        &[]
+                    };
+                    let mut out = Vec::with_capacity(5 + slice.len());
+                    out.push(0x00); // status
+                    out.push((total & 0xff) as u8);
+                    out.push(((total >> 8) & 0xff) as u8);
+                    out.push((slice.len() & 0xff) as u8);
+                    out.push(((slice.len() >> 8) & 0xff) as u8);
+                    out.extend_from_slice(slice);
+                    out
+                } else {
+                    vec![0x00, 0x00, 0x00, 0x00, 0x00]
+                }
             }
             _ => vec![0x00],
         }
@@ -1149,5 +1409,107 @@ mod tests {
         core.step_at(&mut bus, 3100.0);
         assert!(!core.waiting_reinit_rearm);
         assert_eq!(core.reinit_pulses_left, 0);
+    }
+
+    #[test]
+    fn wb55_ble_gatt_le_meta_rssi_and_adv_inject() {
+        let mut bus = MockBus::new();
+        let (dev_info, ble_tbl, sys_tbl, mm_tbl) = (0x2003_0080, 0x2003_0100, 0x2003_0200, 0x2003_0300);
+        let (sys_cmd, sys_q, spare_sys) = (0x2003_1000, 0x2003_1100, 0x2003_1200);
+        let (ble_cmd, ble_cs, ble_q, ble_acl) = (0x2003_2000, 0x2003_2100, 0x2003_2200, 0x2003_2300);
+        let (free_q, node0) = (0x2003_3000, 0x2003_3100);
+
+        bus.write32(MB_REF_TABLE_ADDR + 0x00, dev_info);
+        bus.write32(MB_REF_TABLE_ADDR + 0x04, ble_tbl);
+        bus.write32(MB_REF_TABLE_ADDR + 0x0c, sys_tbl);
+        bus.write32(MB_REF_TABLE_ADDR + 0x10, mm_tbl);
+        bus.write32(sys_tbl, sys_cmd);
+        bus.write32(sys_tbl + 4, sys_q);
+        bus.write32(sys_q, sys_q);
+        bus.write32(sys_q + 4, sys_q);
+        bus.write32(ble_tbl, ble_cmd);
+        bus.write32(ble_tbl + 4, ble_cs);
+        bus.write32(ble_tbl + 8, ble_q);
+        bus.write32(ble_tbl + 12, ble_acl);
+        bus.write32(ble_q, ble_q);
+        bus.write32(ble_q + 4, ble_q);
+        bus.write32(mm_tbl + 4, spare_sys);
+        bus.write32(mm_tbl + 16, free_q);
+        bus.write32(free_q, node0);
+        bus.write32(free_q + 4, node0);
+        bus.write32(node0, free_q);
+        bus.write32(node0 + 4, free_q);
+
+        let mut core = Wb55BleCore { enabled: true, ble_init_done: true, ready_sent: true, alive: true, ..Default::default() };
+
+        // 1. Random address + adv/scan params are stored
+        let raddr = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xc0];
+        core.build_local_hci_response(HCI_LE_SET_RANDOM_ADDR, &raddr);
+        assert_eq!(core.random_addr, raddr);
+        core.build_local_hci_response(HCI_LE_SET_ADV_PARAMS, &[0x20, 0x00, 0x40, 0x00, 0x00, 0x01]);
+        assert_eq!(core.adv_interval_min, 0x0020);
+        assert_eq!(core.adv_interval_max, 0x0040);
+        assert_eq!(core.own_addr_type, 0x01);
+        core.build_local_hci_response(HCI_LE_SET_SCAN_PARAMS, &[0x01, 0x10, 0x00, 0x08, 0x00]);
+        assert_eq!(core.scan_type, 0x01);
+        assert_eq!(core.scan_interval, 0x0010);
+        assert_eq!(core.scan_window, 0x0008);
+
+        // 2. GATT service -> add char -> update value -> read handle value
+        let svc_rsp = core.build_local_hci_response(ACI_GATT_ADD_SERVICE, &[0x01, 0x0d, 0x18, 0x01, 0x04]);
+        let svc_h = u16::from_le_bytes([svc_rsp[1], svc_rsp[2]]);
+        let ch_rsp = core.build_local_hci_response(
+            ACI_GATT_ADD_CHAR,
+            &[svc_rsp[1], svc_rsp[2], 0x01, 0x37, 0x2a, 0x10, 0x00],
+        );
+        let ch_h = u16::from_le_bytes([ch_rsp[1], ch_rsp[2]]);
+        assert!(ch_h > svc_h);
+        core.build_local_hci_response(
+            ACI_GATT_UPDATE_CHAR_VALUE,
+            &[svc_rsp[1], svc_rsp[2], ch_rsp[1], ch_rsp[2], 0x00, 0x03, 0x00, 0x55, 0x01],
+        );
+        assert_eq!(core.gatt_read_char_value(ch_h), Some(&[0x00, 0x55, 0x01][..]));
+        let rd = core.build_local_hci_response(
+            ACI_GATT_READ_HANDLE_VALUE,
+            &[ch_rsp[1], ch_rsp[2], 0x00, 0x00, 0x10, 0x00],
+        );
+        assert_eq!(&rd[..5], &[0x00, 0x03, 0x00, 0x03, 0x00]);
+        assert_eq!(&rd[5..], &[0x00, 0x55, 0x01]);
+
+        // 3. Connect -> LINK_STATUS -> READ_RSSI -> LE_READ_REMOTE_FEATURES -> LE_SET_PHY -> TERMINATE
+        bus.write_bytes(ble_cmd + 8, &[0x01, 0x0d, 0x20, 13, 0x10, 0x00, 0x10, 0x00, 0x00, 0x00, 1, 2, 3, 4, 5, 6, 0x00]);
+        bus.pending_tx = IPCC_CH_BLE_BIT;
+        core.step(&mut bus);
+        assert!(core.connected_handles.contains(&0x0040));
+
+        let ls = core.build_local_hci_response(ACI_HAL_GET_LINK_STATUS, &[]);
+        assert_eq!(ls[1], 0x05);
+        assert_eq!(u16::from_le_bytes([ls[9], ls[10]]), 0x0040);
+
+        let rssi = core.build_local_hci_response(HCI_READ_RSSI, &[0x40, 0x00]);
+        assert_eq!(rssi, vec![0x00, 0x40, 0x00, (-45i8) as u8]);
+
+        bus.write_bytes(ble_cmd + 8, &[0x01, 0x32, 0x20, 5, 0x40, 0x00, 0x00, 0x02, 0x02]);
+        bus.pending_tx = IPCC_CH_BLE_BIT;
+        core.step(&mut bus);
+        assert_eq!(core.default_tx_phys, 2);
+        assert_eq!(core.default_rx_phys, 2);
+
+        bus.write_bytes(ble_cmd + 8, &[0x01, 0x88, 0xfc, 3, 0x40, 0x00, 0x13]);
+        bus.pending_tx = IPCC_CH_BLE_BIT;
+        core.step(&mut bus);
+        assert!(!core.connected_handles.contains(&0x0040));
+
+        // 4. Structured ADV report injection: counted and delivered while scanning=true
+        core.scanning = true;
+        assert!(core.inject_adv_report(&mut bus, 0x00, [1, 2, 3, 4, 5, 6], -62, &[0x02, 0x01, 0x06]));
+        assert_eq!(core.adv_reports, 1);
+
+        // 5. HCI_RESET clears ephemeral state while preserving bd_addr
+        let saved_bd = core.bd_addr;
+        core.build_local_hci_response(HCI_RESET, &[]);
+        assert!(!core.scanning && !core.advertising);
+        assert_eq!(core.random_addr, [0u8; 6]);
+        assert_eq!(core.bd_addr, saved_bd);
     }
 }
