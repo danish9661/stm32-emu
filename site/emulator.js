@@ -3119,7 +3119,7 @@ export async function createEmulator(opts) {
                     const segsF = tbSegsFor();
                     const v = tbMemView();
                     if (segsF && tbFast.get(pcU) === f && v && f.off >= 0
-                        && f.off + f.bytes.length <= v.length && tbEqAt(f.bytes, v, f.off)) {
+                        && f.off + f.bytes.length <= v.length && tbEqAt(f.bytes, v, f.off, f.words32)) {
                         if (tbD) { tbD.fastHit = (tbD.fastHit | 0) + 1; tbD.fastNs += performance.now() - _ft0; }
                         const fe = f.e;
                         if (fe.declined) { if (tbD) { tbD.cacheDecl++; tbInc(tbD.declinePc, pcU); } return 0; }
@@ -3585,12 +3585,15 @@ export async function createEmulator(opts) {
                 let stallTotal = 0;
                 if (artSeeded) { stallTotal = tbArtTake(ex); tbArtStalls += stallTotal; }
                 tbActiveEx = null;
-                for (let i = 0; i < 8; i++) regs[i] = ex['r' + i].value;
-                for (const [r, nm] of HI_REGS) regs[r] = ex[nm].value;
-                if (!noBulk && typeof cpu.set_regs_bulk === 'function') {
-                    const bulk = Array.from(regs.slice(0, 13));
-                    bulk.push(regs[14], ex.xpsr.value);
-                    cpu.set_regs_bulk(bulk);
+                regs[0] = ex.r0.value; regs[1] = ex.r1.value;
+                regs[2] = ex.r2.value; regs[3] = ex.r3.value;
+                regs[4] = ex.r4.value; regs[5] = ex.r5.value;
+                regs[6] = ex.r6.value; regs[7] = ex.r7.value;
+                regs[8] = ex.r8.value; regs[9] = ex.r9.value;
+                regs[10] = ex.r10.value; regs[11] = ex.r11.value;
+                regs[12] = ex.r12.value; regs[14] = ex.lr.value;
+                if (!noBulk && hasSetRegsBulk) {
+                    tbWriteBulk(regs, ex.xpsr.value);
                 } else {
                     for (let i = 0; i < 8; i++) cpu.set_reg(i, regs[i]);
                     for (const [r] of HI_REGS) cpu.set_reg(r, regs[r]);

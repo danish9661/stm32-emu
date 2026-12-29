@@ -67,7 +67,6 @@ const args = process.argv.slice(2);
 let port = 8234;
 let firmwarePath = null;
 let lowpower = false;
-let maxInst = 0; // 0 = run until client stops
 let chipKey = 'stm32f407';
 for (let i = 0; i < args.length; i++) {
     if (args[i] === '--port') {
@@ -80,7 +79,6 @@ for (let i = 0; i < args.length; i++) {
     else if (args[i] === '--inst' || args[i] === '-n') {
         const v = Number(args[++i]);
         if (!Number.isInteger(v) || v <= 0) { console.error(`invalid --inst: ${args[i]} (expected positive integer)`); process.exit(2); }
-        maxInst = v;
     }
     else if (args[i] === '--chip' || args[i] === '-c') {
         chipKey = String(args[++i] || '').toLowerCase();
