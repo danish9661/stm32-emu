@@ -466,7 +466,7 @@ const connectGateway = () => {
     const url = $('gwUrl').value.trim() || 'ws://127.0.0.1:5070/api/network-gateway';
     if (!/^wss?:\/\//.test(url)) return setGwStatus(false, 'bad URL — expected ws:// or wss://');
     if (gw.ws) {
-        try { gw.ws.close(); } catch (e) {}
+        try { gw.ws.close(); } catch {}
         gw.ws = null;
         setGwStatus(false, gwLabel());
         return;
@@ -612,7 +612,7 @@ const bridgeUrl = params.get('bridge');
 // UNCHANGED: `emu` becomes the WorkerEmu adapter below, serving the same
 // sync API from burst-cached state.
 const useWorker = !bridgeUrl && !params.has('noworker');
-let emuWorker = null, workerActive = false, workerBooted = false, inflight = 0;
+let emuWorker = null, workerActive = false, inflight = 0;
 let burstResolve = null, measureSeq = 0;
 const measureWaiters = new Map();
 // Burst-cached state (rebuilt on every worker burst):
@@ -639,7 +639,6 @@ const onWorkerMessage = (e) => {
     const m = e.data;
     if (!m || !m.t) return;
     if (m.t === 'booted') {
-        workerBooted = true;
         if (m.uart) appendUart(m.uart, true);
         if (burstResolve) { const r = burstResolve; burstResolve = null; r(m); }
     } else if (m.t === 'burst') {
@@ -765,15 +764,15 @@ window.__emuMeasure = (steps, size) => new Promise((resolve) => {
 // everything to emu-worker.js (firmware + image buffers transferred,
 // zero-copy). Resolves true when the worker reports booted.
 const bootWorker = async (id) => {
-    const { key: boardKey, board } = boardForSelection(image.name, boardSelectEl ? boardSelectEl.value : 'all');
+    const { board } = boardForSelection(image.name, boardSelectEl ? boardSelectEl.value : 'all');
     setStatus('booting (worker)…', 'stop');
     let svdXml = '';
     try {
         svdXml = await fetch('vendor/' + board.svd + '?v=327').then((r) => r.text());
-    } catch (e) { setStatus('boot: SVD fetch failed', 'err'); return false; }
+    } catch { setStatus('boot: SVD fetch failed', 'err'); return false; }
     if (id !== session) return false;
     try { if (emuWorker) emuWorker.terminate(); } catch {}
-    emuWorker = null; workerActive = false; workerBooted = false; inflight = 0;
+    emuWorker = null; workerActive = false; inflight = 0;
     if (burstResolve) { try { burstResolve(null); } catch {} burstResolve = null; }
     wCache = new Map(); wRegs = null; wFault = null;
     wOledFb = new Uint8Array(0); wOledFrame = -1;
@@ -874,9 +873,9 @@ const boot = async () => {
     setBusy(false);
     $('btnRun').textContent = 'Run';
     setStatus('booting…', 'stop');
-    if (emu) { try { emu.close(); } catch (e) {} emu = null; }
+    if (emu) { try { emu.close(); } catch {} emu = null; }
     oledCacheKey = ''; tftCacheKey = ''; buzzerCacheKey = ''; rtcCacheKey = ''; ppsCacheKey = ''; ltdcCacheKey = ''; TRACES.length = 0; { const cv = traceCanvas(); if (cv) cv._dma = []; } renderTraces();
-    if (audioCtx) { try { audioCtx.close(); } catch (e) {} audioCtx = null; audioQueued = 0; audioDropped = 0; if (window.__audioCtx) delete window.__audioCtx; }
+    if (audioCtx) { try { audioCtx.close(); } catch {} audioCtx = null; audioQueued = 0; audioDropped = 0; if (window.__audioCtx) delete window.__audioCtx; }
     gpioDrivenHigh.clear();
 
     const fw = image.flash;
@@ -905,7 +904,7 @@ const boot = async () => {
                     if (gw.connected && gw.ws) {
                         gw.tx++;
                         refreshGwLabel();
-                        try { gw.ws.send(pkt); } catch (e) {}
+                        try { gw.ws.send(pkt); } catch {}
                     } else if (netsim) {
                         for (const reply of netsim.onTx(pkt)) {
                             addFrame('rx', reply);
@@ -944,7 +943,7 @@ const boot = async () => {
         // the board selector when the preset supports the selected board.
         // NOTE (VENDOR_V): vendor asset versions (?v=165) must be bumped together
         // after every wasm-pack rebuild, or browsers keep the stale model.
-        const { key: boardKey, board } = boardForSelection(image.name, boardSelectEl ? boardSelectEl.value : 'all');
+        const { board } = boardForSelection(image.name, boardSelectEl ? boardSelectEl.value : 'all');
         const svdXml = await fetch('vendor/' + board.svd + '?v=327').then((r) => r.text());
         if (id !== session) return;
 
@@ -1001,7 +1000,7 @@ const boot = async () => {
                 if (gw.connected && gw.ws) {
                     gw.tx++;
                     refreshGwLabel();
-                    try { gw.ws.send(pkt); } catch (e) {}
+                    try { gw.ws.send(pkt); } catch {}
                 } else if (netsim) {
                     for (const reply of netsim.onTx(pkt)) {
                         addFrame('rx', reply);
@@ -1016,14 +1015,14 @@ const boot = async () => {
         legacyPaceT0 = performance.now(); legacyPaceI0 = 0; legacyPaceInst = 0;
         // Seed the model's audio source for audio_test (see makeAudioTestWav).
         if (image.name.startsWith('audio_test') && bindings.audio_load_wav) {
-            try { bindings.audio_load_wav(makeAudioTestWav()); } catch (e) {}
+            try { bindings.audio_load_wav(makeAudioTestWav()); } catch {}
         }
         // dcmi_test phase 1 needs its exact 2x2 frame ([11 22 33 44]) to
         // predate CAPTURE — feed it at boot like the audio WAV seed. Phases
         // 2-3 are fed by driveDcmi() in the run loop when their markers print.
         dcmiFed = { big2: false, big3: false };
         if (image.name.startsWith('dcmi_test') && bindings.dcmi_feed_frame) {
-            try { bindings.dcmi_feed_frame(2, 2, new Uint8Array([0x11, 0x22, 0x33, 0x44])); } catch (e) {}
+            try { bindings.dcmi_feed_frame(2, 2, new Uint8Array([0x11, 0x22, 0x33, 0x44])); } catch {}
         }
         // Pre-feed one camera frame so DCMI capture has sensor data from the
         // very first step (the firmware reads DR immediately after setting
@@ -1032,7 +1031,7 @@ const boot = async () => {
             try {
                 const cam = DEVICE_FIRMWARES[image.name].camera;
                 emu.camera.feed(cam.width, cam.height, cam.pixels);
-            } catch (e) {}
+            } catch {}
         }
     }
 
@@ -1126,14 +1125,14 @@ const loop = async (id) => {
         // scripted enum+echoes complete.
         try {
             if (!workerActive && usbhost) usbhost.frame(uartBuf);
-        } catch (e) {}
+        } catch {}
         // Scripted DCMI camera for dcmi_test (local mode only): phase 1 was
         // fed at boot; feed the oversized frame when PHASE2 prints (the
         // firmware retries, so landing anywhere after the marker works) and
         // re-feed it for the phase-3 DMA capture after OVR is confirmed.
         try {
             if (!workerActive && !bridgeUrl && image && image.name.startsWith('dcmi_test') && bindings.dcmi_feed_frame) driveDcmi();
-        } catch (e) {}
+        } catch {}
         // Harness arms for collision tests (local mode only; see boot).
         try {
             if (!workerActive && featHooks) {
@@ -1151,7 +1150,7 @@ const loop = async (id) => {
                     bindings.eth_set_link(true);
                 }
             }
-        } catch (e) {}
+        } catch {}
         if (uiDue) {
             // A throwing renderer must not kill the stepping loop (a
             // frozen loop looks exactly like a wedged emulator).
@@ -1199,7 +1198,7 @@ $('btnRun').addEventListener('click', () => {
 });
 $('btnReset').addEventListener('click', async () => {
     if (gw.connected && gw.ws) {
-        try { gw.ws.send('RESET'); } catch (e) {}
+        try { gw.ws.send('RESET'); } catch {}
     }
     if (image) boot();
 });
@@ -1630,7 +1629,7 @@ const renderLtdc = async () => {
         const bpp = pf === 2 ? 2 : 4;
         const lineBytes = Math.min(cfblr & 0x1FFF, 640 * bpp);
         const w = Math.min((((whpcr & 0xFFF) + 1) || (lineBytes / bpp)) | 0, 640);
-        const h = Math.min((((whpcr >> 16) & 0xFFF) + 1) | 0, 640);
+        const h = Math.min((((wvpcr >>> 16) & 0x7FF) + 1) | 0, 640);
         const lines = Math.min(cfblnr || h, 640);
         const pitch = Math.min((cfblr >>> 16) || lineBytes, w * bpp + 8);
         if (!w || !lines || cfbar < 0x20000000 || cfbar >= 0x20040000) {
@@ -1696,7 +1695,7 @@ const renderLtdc = async () => {
         ltdcCtx.imageSmoothingEnabled = false;
         ltdcCtx.drawImage(ltdcOff, 0, 0, ltdcCanvas.width, ltdcCanvas.height);
         ltdcInfo.textContent = `layer0 ${w}×${lines} ${pf === 2 ? 'RGB565' : 'ARGB8888'} @ ${hex32(cfbar)}`;
-    } catch (e) { /* device disabled mid-read — repaint next rAF */ }
+    } catch { /* device disabled mid-read — repaint next rAF */ }
 };
 
 // ── virtual devices (OLED / TFT / buzzer / speaker) ────────────────────────
@@ -1773,7 +1772,7 @@ const renderSpeaker = () => {
     const samples = emu.takeSpeakerSamples();
     if (!samples.length) return;
     if (!audioCtx) {
-        try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
+        try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch {}
         if (!audioCtx) { speakerInfo.textContent = 'WebAudio unavailable'; return; }
         audioNextTime = Math.max(audioNextTime, audioCtx.currentTime + 0.05);
         window.__audioCtx = audioCtx;
@@ -1924,7 +1923,7 @@ const buildGpio = () => {
         // Worker owns the model instance (page-side bindings are a dead
         // instance in worker mode) — route input drives through it.
         if (workerActive) { workerPost({ t: 'gpioIn', bank: bankIdx, pin, high }); return; }
-        try { bindings.gpio_set_input(bankIdx, pin, high); } catch (err) {}
+        try { bindings.gpio_set_input(bankIdx, pin, high); } catch {}
     });
 };
 
