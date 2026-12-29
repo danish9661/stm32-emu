@@ -15,34 +15,46 @@
 //! Includes in-memory air TX/RX helpers (`take_tx_packet`, `inject_rx_packet`)
 //! for standalone loopback / peer testing without touching the gateway server.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 pub const CMD_RESET_STATS: u8 = 0x00;
 pub const CMD_CLEAR_IRQ_STATUS: u8 = 0x02;
 pub const CMD_SET_DIO_IRQ_PARAMS: u8 = 0x08;
+pub const CMD_WRITE_REGISTER: u8 = 0x0D;
 pub const CMD_WRITE_BUFFER: u8 = 0x0E;
 pub const CMD_GET_STATS: u8 = 0x10;
 pub const CMD_GET_PACKET_TYPE: u8 = 0x11;
 pub const CMD_GET_IRQ_STATUS: u8 = 0x12;
 pub const CMD_GET_RX_BUFFER_STATUS: u8 = 0x13;
 pub const CMD_GET_PACKET_STATUS: u8 = 0x14;
+pub const CMD_READ_REGISTER: u8 = 0x1D;
 pub const CMD_READ_BUFFER: u8 = 0x1E;
 pub const CMD_SET_STANDBY: u8 = 0x80;
 pub const CMD_SET_RX: u8 = 0x82;
 pub const CMD_SET_TX: u8 = 0x83;
 pub const CMD_SET_SLEEP: u8 = 0x84;
 pub const CMD_SET_RF_FREQUENCY: u8 = 0x86;
+pub const CMD_SET_CAD_PARAMS: u8 = 0x88;
 pub const CMD_SET_PACKET_TYPE: u8 = 0x8A;
 pub const CMD_SET_MODULATION_PARAMS: u8 = 0x8B;
 pub const CMD_SET_PACKET_PARAMS: u8 = 0x8C;
+pub const CMD_SET_TX_PARAMS: u8 = 0x8E;
 pub const CMD_SET_BUFFER_BASE_ADDRESS: u8 = 0x8F;
+pub const CMD_SET_PA_CONFIG: u8 = 0x95;
+pub const CMD_SET_LORA_SYMB_NUM_TIMEOUT: u8 = 0xA0;
 pub const CMD_GET_STATUS: u8 = 0xC0;
 pub const CMD_SET_FS: u8 = 0xC1;
+pub const CMD_SET_CAD: u8 = 0xC5;
+
+pub const REG_LORA_SYNC_WORD_MSB: u16 = 0x0740;
+pub const REG_LORA_SYNC_WORD_LSB: u16 = 0x0741;
+pub const REG_OCP_CONFIG: u16 = 0x08E7;
 
 pub const IRQ_TX_DONE: u16 = 0x0001;
 pub const IRQ_RX_DONE: u16 = 0x0002;
 pub const IRQ_HEADER_VALID: u16 = 0x0010;
 pub const IRQ_CRC_ERR: u16 = 0x0040;
+pub const IRQ_CAD_DONE: u16 = 0x0080;
 pub const IRQ_TIMEOUT: u16 = 0x0200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +100,10 @@ pub struct SubGhzSpi {
     pub rx_start_ptr: u8,
     pub modulation_params: [u8; 8],
     pub packet_params: [u8; 9],
+    pub pa_config: [u8; 4],
+    pub tx_power_dbm: i8,
+    pub tx_ramp_time: u8,
+    pub lora_symb_num_timeout: u8,
     /// LoRa packet status readback (SX126x encoding: RssiPkt = -dBm*2, SnrPkt = dB*4).
     pub last_rssi_pkt: u8,
     pub last_snr_pkt: i8,
@@ -95,12 +111,18 @@ pub struct SubGhzSpi {
     pub nb_pkt_crc_error: u16,
     pub nb_pkt_header_err: u16,
     pub buffer: [u8; 256],
+    regs: HashMap<u16, u8>,
     tx_queue: VecDeque<Vec<u8>>,
     rx_queue: VecDeque<QueuedRxPacket>,
 }
 
 impl Default for SubGhzSpi {
     fn default() -> Self {
+        let mut regs = HashMap::new();
+        // SX126x reset defaults: private LoRa sync word 0x1424, OCP 0x18 (60 mA).
+        regs.insert(REG_LORA_SYNC_WORD_MSB, 0x14);
+        regs.insert(REG_LORA_SYNC_WORD_LSB, 0x24);
+        regs.insert(REG_OCP_CONFIG, 0x18);
         Self {
             mode: ChipMode::StandbyRc,
             packet_type: PacketType::Gfsk,
@@ -117,12 +139,17 @@ impl Default for SubGhzSpi {
             rx_start_ptr: 0,
             modulation_params: [0u8; 8],
             packet_params: [0u8; 9],
+            pa_config: [0x04, 0x07, 0x00, 0x01],
+            tx_power_dbm: 14,
+            tx_ramp_time: 0x04,
+            lora_symb_num_timeout: 0,
             last_rssi_pkt: 140, // -70 dBm
             last_snr_pkt: 28,   // +7 dB
             nb_pkt_received: 0,
             nb_pkt_crc_error: 0,
             nb_pkt_header_err: 0,
             buffer: [0u8; 256],
+            regs,
             tx_queue: VecDeque::new(),
             rx_queue: VecDeque::new(),
         }
@@ -149,6 +176,25 @@ impl SubGhzSpi {
     /// Returns `true` when any enabled IRQ bit mapped to DIO1 is currently set.
     pub fn dio1_asserted(&self) -> bool {
         (self.irq_status & self.dio1_mask) != 0
+    }
+
+    /// Current 16-bit LoRa sync word from registers `0x0740..=0x0741` (default `0x1424`).
+    pub fn sync_word(&self) -> u16 {
+        let msb = *self.regs.get(&REG_LORA_SYNC_WORD_MSB).unwrap_or(&0x14);
+        let lsb = *self.regs.get(&REG_LORA_SYNC_WORD_LSB).unwrap_or(&0x24);
+        u16::from_be_bytes([msb, lsb])
+    }
+
+    /// Returns `true` if `other` is tuned to the same RF frequency, packet type,
+    /// and (for LoRa) sync word.
+    pub fn matches_air(&self, other: &Self) -> bool {
+        if self.rf_frequency != other.rf_frequency || self.packet_type != other.packet_type {
+            return false;
+        }
+        if self.packet_type == PacketType::Lora {
+            return self.sync_word() == other.sync_word();
+        }
+        true
     }
 
     /// Pop the next transmitted packet queued by `SetTx`.
@@ -296,6 +342,53 @@ impl SubGhzSpi {
                         rx[i] = self.buffer[(off + (i - 3)) & 0xFF];
                     }
                 }
+            }
+            CMD_WRITE_REGISTER => {
+                if tx.len() >= 3 {
+                    let base = u16::from_be_bytes([tx[1], tx[2]]);
+                    for (i, &b) in tx[3..].iter().enumerate() {
+                        self.regs.insert(base.wrapping_add(i as u16), b);
+                    }
+                }
+                self.cmd_status = 0x02;
+            }
+            CMD_READ_REGISTER => {
+                if tx.len() >= 4 {
+                    rx[1] = status;
+                    rx[2] = status;
+                    let base = u16::from_be_bytes([tx[1], tx[2]]);
+                    // tx[3] is NOP status byte; register bytes start at rx[4]
+                    for i in 4..rx.len() {
+                        let addr = base.wrapping_add((i - 4) as u16);
+                        rx[i] = *self.regs.get(&addr).unwrap_or(&0);
+                    }
+                }
+            }
+            CMD_SET_PA_CONFIG => {
+                let n = (tx.len() - 1).min(4);
+                self.pa_config[..n].copy_from_slice(&tx[1..1 + n]);
+                self.cmd_status = 0x02;
+            }
+            CMD_SET_TX_PARAMS => {
+                if tx.len() >= 3 {
+                    self.tx_power_dbm = tx[1] as i8;
+                    self.tx_ramp_time = tx[2];
+                }
+                self.cmd_status = 0x02;
+            }
+            CMD_SET_CAD_PARAMS => {
+                self.cmd_status = 0x02;
+            }
+            CMD_SET_CAD => {
+                self.mode = ChipMode::StandbyRc;
+                self.cmd_status = 0x02;
+                self.raise_irq(IRQ_CAD_DONE);
+            }
+            CMD_SET_LORA_SYMB_NUM_TIMEOUT => {
+                if let Some(&n) = tx.get(1) {
+                    self.lora_symb_num_timeout = n;
+                }
+                self.cmd_status = 0x02;
             }
             CMD_SET_DIO_IRQ_PARAMS => {
                 if tx.len() >= 9 {
@@ -445,5 +538,37 @@ mod tests {
 
         let st = rx.tx_frame(&[CMD_GET_STATS, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(u16::from_be_bytes([st[2], st[3]]), 1);
+    }
+
+    #[test]
+    fn subghz_spi_registers_sync_word_air_match_and_cad() {
+        let mut a = SubGhzSpi::new();
+        let mut b = SubGhzSpi::new();
+
+        // Default private LoRa sync word = 0x1424
+        assert_eq!(a.sync_word(), 0x1424);
+        a.tx_frame(&[CMD_SET_PACKET_TYPE, PacketType::Lora as u8]);
+        b.tx_frame(&[CMD_SET_PACKET_TYPE, PacketType::Lora as u8]);
+        a.tx_frame(&[CMD_SET_RF_FREQUENCY, 0x36, 0x40, 0x00, 0x00]);
+        b.tx_frame(&[CMD_SET_RF_FREQUENCY, 0x36, 0x40, 0x00, 0x00]);
+        assert!(a.matches_air(&b));
+
+        // Switch node A to public LoRaWAN sync word 0x3444 -> mismatch until B updates
+        a.tx_frame(&[CMD_WRITE_REGISTER, 0x07, 0x40, 0x34, 0x44]);
+        let rd = a.tx_frame(&[CMD_READ_REGISTER, 0x07, 0x40, 0x00, 0x00, 0x00]);
+        assert_eq!(&rd[4..6], &[0x34, 0x44]);
+        assert!(!a.matches_air(&b));
+
+        b.tx_frame(&[CMD_WRITE_REGISTER, 0x07, 0x40, 0x34, 0x44]);
+        assert!(a.matches_air(&b));
+
+        // PA config + TX params + CAD
+        a.tx_frame(&[CMD_SET_PA_CONFIG, 0x04, 0x07, 0x00, 0x01]);
+        a.tx_frame(&[CMD_SET_TX_PARAMS, 22, 0x04]);
+        assert_eq!(a.tx_power_dbm, 22);
+        a.tx_frame(&[CMD_SET_DIO_IRQ_PARAMS, 0x00, 0x80, 0x00, 0x80, 0, 0, 0, 0]);
+        a.tx_frame(&[CMD_SET_CAD]);
+        assert!(a.dio1_asserted());
+        assert_eq!(a.irq_status & IRQ_CAD_DONE, IRQ_CAD_DONE);
     }
 }

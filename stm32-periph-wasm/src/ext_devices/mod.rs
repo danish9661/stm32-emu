@@ -6,6 +6,7 @@ pub mod spi_tap;
 pub mod i2c_tap;
 pub mod i2c_regfile;
 pub mod fsmc_tap;
+pub mod wifi_at;
 
 pub use spi_flash::SpiFlash;
 pub use spi_regfile::SpiRegFile;
@@ -15,6 +16,7 @@ pub use spi_tap::SpiTap;
 pub use i2c_tap::I2cTap;
 pub use i2c_regfile::I2cRegFile;
 pub use fsmc_tap::FsmcTap;
+pub use wifi_at::WifiAt;
 
 use std::{rc::Rc, cell::RefCell};
 
