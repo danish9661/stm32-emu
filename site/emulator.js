@@ -4032,6 +4032,10 @@ export async function createEmulator(opts) {
         // firmware (hits reset the count long before 200) never backs
         // off. Skipping is always sound: decline === interpret anyway.
         let tbDeclines = 0;
+        const tbShortGated = (e) => !!(e && e.module && ((e.run | 0) > 1)
+            && (e.runInst / e.run) < TB_MIN_RUN);
+        let tbHitBases = new Set();
+        let tbHitBasesSize = -1;
         const tbRun = (n) => {
             let done = 0;
             let hitThisRun = false;
@@ -4102,17 +4106,19 @@ export async function createEmulator(opts) {
                     // permanently declined ones). Outer-latch mid-entries
                     // (delay_ms exits) exit after ~12 insts, get short-gated,
                     // and each decline otherwise forces a 4096-inst native
-                    // chunk before the healthy inner entry resubmits. Pure
-                    // predicate mirror of tbShort (no probe side effects).
-                    const shortGated = (e) => !!(e && e.module && ((e.run | 0) > 1)
-                        && (e.runInst / e.run) < TB_MIN_RUN);
-                    if (declinedHere && declinedHere.e && (declinedHere.e.declined || shortGated(declinedHere.e))) {
-                        // Known translatable loop tops (bases of hit
-                        // entries; mid-body entries key by entry pc, so
-                        // the top itself may have no tbFast entry yet).
-                        const hitBases = new Set();
-                        for (const f of tbFast.values()) {
-                            if (f && f.e && !f.e.declined && !shortGated(f.e) && f.base != null) hitBases.add(f.base >>> 0);
+                    // chunk before the healthy inner entry resubmits.
+                    if (declinedHere && declinedHere.e && (declinedHere.e.declined || tbShortGated(declinedHere.e))) {
+                        // Reuse cached set of translatable loop tops, rebuilt
+                        // only when tbFast size changes (instead of allocating
+                        // a new Set and scanning tbFast.values() per fallback).
+                        if (tbHitBasesSize !== tbFast.size) {
+                            tbHitBases.clear();
+                            for (const f of tbFast.values()) {
+                                if (f && f.e && !f.e.declined && !tbShortGated(f.e) && f.base != null) {
+                                    tbHitBases.add(f.base >>> 0);
+                                }
+                            }
+                            tbHitBasesSize = tbFast.size;
                         }
                         let searched = 0;
                         let found = false;
@@ -4125,14 +4131,14 @@ export async function createEmulator(opts) {
                             if (cpu.fault_pc() !== 0xFFFFFFFF) break;
                             const npc = (cpu.get_pc() & 0xFFFFFFFE) >>> 0;
                             const f = tbFast.get(npc);
-                            if (f && f.e && !f.e.declined && !shortGated(f.e)) { found = true; break; }
-                            if (hitBases.has(npc)) { found = true; break; }
+                            if (f && f.e && !f.e.declined && !tbShortGated(f.e)) { found = true; break; }
+                            if (tbHitBases.has(npc)) { found = true; break; }
                             // Landed on a loop top via a taken backward
                             // branch: resubmit there even if no cache entry
                             // exists yet (the submit creates it). Skip known
                             // short-gated tops (outer-latch entries): the
                             // search continues to the healthy inner top.
-                            if (npc < prevPc && !(f && f.e && shortGated(f.e))) { found = true; break; }
+                            if (npc < prevPc && !(f && f.e && tbShortGated(f.e))) { found = true; break; }
                         }
                         if (found) continue;
                         if (searched > 0 && done >= n) break;
