@@ -3379,15 +3379,31 @@ export async function createEmulator(opts) {
                 }
             }
         };
+        const TB_HI_REGS = [[8, 'r8'], [9, 'r9'], [10, 'r10'], [11, 'r11'], [12, 'r12'], [14, 'lr']];
+        const tbBulk = new Uint32Array(15);
+        const hasTbNextDueDelta = typeof bindings.tb_next_due_delta === 'function';
+        const hasTbDueDeliverable = typeof cpu.tb_due_deliverable === 'function';
+        const hasTbSystickDeliverable = typeof cpu.tb_systick_deliverable === 'function';
+        const hasSetRegsBulk = typeof cpu.set_regs_bulk === 'function';
+        const tbWriteBulk = (regs, xpsr) => {
+            tbBulk.set(regs.subarray(0, 13), 0);
+            tbBulk[13] = regs[14];
+            tbBulk[14] = xpsr;
+            cpu.set_regs_bulk(tbBulk);
+        };
         const tbExecDirectInner = (e, base, budget, meta) => {
             const ex = e.instance.exports;
-            const HI = [[8, 'r8'], [9, 'r9'], [10, 'r10'], [11, 'r11'], [12, 'r12'], [14, 'lr']];
             try {
                 const regs = cpu.get_regs();
                 const sp = cpu.get_sp();
                 const xpsr = cpu.get_xpsr();
-                for (let i = 0; i < 8; i++) ex['r' + i].value = regs[i];
-                for (const [r, nm] of HI) ex[nm].value = regs[r];
+                ex.r0.value = regs[0]; ex.r1.value = regs[1];
+                ex.r2.value = regs[2]; ex.r3.value = regs[3];
+                ex.r4.value = regs[4]; ex.r5.value = regs[5];
+                ex.r6.value = regs[6]; ex.r7.value = regs[7];
+                ex.r8.value = regs[8]; ex.r9.value = regs[9];
+                ex.r10.value = regs[10]; ex.r11.value = regs[11];
+                ex.r12.value = regs[12]; ex.lr.value = regs[14];
                 ex.xpsr.value = xpsr;
                 ex.sp.value = sp;
                 tbClockTicked = 0; // fresh run: no in-run flush yet
@@ -3400,7 +3416,7 @@ export async function createEmulator(opts) {
                 try {
                     if (ex.tbTickDueAt) {
                         let due = 0x3FFFFFFFFFFFFFFFn;
-                        if (typeof bindings.tb_next_due_delta === 'function') {
+                        if (hasTbNextDueDelta) {
                             const nd = Number(bindings.tb_next_due_delta());
                             if (nd >= 0) due = BigInt(nd);
                         } else if (typeof systick_next_delta === 'function') {
@@ -3412,9 +3428,9 @@ export async function createEmulator(opts) {
                         // mixing sources here can latch-exit with nothing
                         // deliverable and churn submits at the same pc.
                         let dok = 0;
-                        if (typeof bindings.tb_next_due_delta === 'function' && typeof cpu.tb_due_deliverable === 'function') {
+                        if (hasTbNextDueDelta && hasTbDueDeliverable) {
                             dok = cpu.tb_due_deliverable() ? 1 : 0;
-                        } else if (typeof cpu.tb_systick_deliverable === 'function') {
+                        } else if (hasTbSystickDeliverable) {
                             dok = cpu.tb_systick_deliverable() ? 1 : 0;
                         }
                         ex.tbDeliverOk.value = dok;
@@ -3437,15 +3453,18 @@ export async function createEmulator(opts) {
                 tbActiveEx = null;
                 // Registers always describe the executed prefix: a miss
                 // does not execute the faulting item.
-                for (let i = 0; i < 8; i++) regs[i] = ex['r' + i].value;
-                for (const [r, nm] of HI) regs[r] = ex[nm].value;
-                if (!noBulk && typeof cpu.set_regs_bulk === 'function') {
-                    const bulk = Array.from(regs.slice(0, 13));
-                    bulk.push(regs[14], ex.xpsr.value);
-                    cpu.set_regs_bulk(bulk);
+                regs[0] = ex.r0.value; regs[1] = ex.r1.value;
+                regs[2] = ex.r2.value; regs[3] = ex.r3.value;
+                regs[4] = ex.r4.value; regs[5] = ex.r5.value;
+                regs[6] = ex.r6.value; regs[7] = ex.r7.value;
+                regs[8] = ex.r8.value; regs[9] = ex.r9.value;
+                regs[10] = ex.r10.value; regs[11] = ex.r11.value;
+                regs[12] = ex.r12.value; regs[14] = ex.lr.value;
+                if (!noBulk && hasSetRegsBulk) {
+                    tbWriteBulk(regs, ex.xpsr.value);
                 } else {
                     for (let i = 0; i < 8; i++) cpu.set_reg(i, regs[i]);
-                    for (const [r] of HI) cpu.set_reg(r, regs[r]);
+                    for (const [r] of TB_HI_REGS) cpu.set_reg(r, regs[r]);
                     cpu.set_xpsr(ex.xpsr.value);
                 }
                 if (insts > 0 || stallTotal > tbStallTicked) {
@@ -3841,32 +3860,36 @@ export async function createEmulator(opts) {
                 }
                 return syncRange(faddr, 4);
             };
-            // High registers by EXPORT name ('lr', not 'r14').
-            const HI = [[8, 'r8'], [9, 'r9'], [10, 'r10'], [11, 'r11'], [12, 'r12'], [14, 'lr']];
             const syncRegsTo = (dst, regs, xpsr, sp) => {
-                for (let i = 0; i < 8; i++) dst['r' + i].value = regs[i];
-                for (const [r, nm] of HI) dst[nm].value = regs[r];
+                dst.r0.value = regs[0]; dst.r1.value = regs[1];
+                dst.r2.value = regs[2]; dst.r3.value = regs[3];
+                dst.r4.value = regs[4]; dst.r5.value = regs[5];
+                dst.r6.value = regs[6]; dst.r7.value = regs[7];
+                dst.r8.value = regs[8]; dst.r9.value = regs[9];
+                dst.r10.value = regs[10]; dst.r11.value = regs[11];
+                dst.r12.value = regs[12]; dst.lr.value = regs[14];
                 dst.xpsr.value = xpsr;
                 dst.sp.value = sp;
             };
             // Bulk reg sync-back to the CPU: [r0..r12, lr, xpsr] in ONE
             // crossing (was: 15 set_reg calls per run).
             const cpuBulk = (regs, xpsr) => {
-                if (!noBulk && typeof cpu.set_regs_bulk === 'function') {
-                    // get_regs() returns a Uint32Array (no push/concat):
-                    // build a real Array for the bulk layout.
-                    const bulk = Array.from(regs.slice(0, 13));
-                    bulk.push(regs[14], xpsr);
-                    cpu.set_regs_bulk(bulk);
+                if (!noBulk && hasSetRegsBulk) {
+                    tbWriteBulk(regs, xpsr);
                 } else {
                     for (let i = 0; i < 8; i++) cpu.set_reg(i, regs[i]);
-                    for (const [r] of HI) cpu.set_reg(r, regs[r]);
+                    for (const [r] of TB_HI_REGS) cpu.set_reg(r, regs[r]);
                     cpu.set_xpsr(xpsr);
                 }
             };
             const readRegsBack = (src, regs) => {
-                for (let i = 0; i < 8; i++) regs[i] = src['r' + i].value;
-                for (const [r, nm] of HI) regs[r] = src[nm].value;
+                regs[0] = src.r0.value; regs[1] = src.r1.value;
+                regs[2] = src.r2.value; regs[3] = src.r3.value;
+                regs[4] = src.r4.value; regs[5] = src.r5.value;
+                regs[6] = src.r6.value; regs[7] = src.r7.value;
+                regs[8] = src.r8.value; regs[9] = src.r9.value;
+                regs[10] = src.r10.value; regs[11] = src.r11.value;
+                regs[12] = src.r12.value; regs[14] = src.lr.value;
             };
             syncGen(); // single gatekeeper: RAM changed => tbGen++ (lazy clear)
             try {

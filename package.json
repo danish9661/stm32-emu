@@ -118,6 +118,7 @@
     "bridge": "node site/ws-bridge.mjs",
     "firmwares": "node tools/make_firmware.mjs",
     "serve": "python3 -m http.server 8123 --directory site",
+    "profile": "node tools/profile_speed.mjs",
     "prepack": "node tools/make_firmware.mjs && (npm run build:wasm:opt || echo 'WARNING: wasm-opt not found \u2014 shipping committed site/vendor binary as-is')",
     "typecheck": "tsc --noEmit",
     "lint": "eslint site mcp tools index.mjs cli.mjs",
