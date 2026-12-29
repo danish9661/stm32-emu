@@ -520,30 +520,32 @@ function onWorkerMessage(e) {
             } else {
                 setStatus('running');
             }
-            // Audio state transitions, for the journal (proves audibility path).
-            const aState = audioCtx ? audioCtx.state : 'none';
-            if (aState !== window.__audioLastState) {
-                dlog('audio', 'state -> ' + aState);
-                window.__audioLastState = aState;
+        // Audio state transitions, for the journal (proves audibility path).
+            {
+                const aState = audioCtx ? audioCtx.state : 'none';
+                if (aState !== window.__audioLastState) {
+                    dlog('audio', 'state -> ' + aState);
+                    window.__audioLastState = aState;
+                }
+                // Audio health: playback rate vs correct pitch (1.00 = in tune).
+                // Below 1.0 means the guest is producing audio slower than
+                // realtime and the worklet is stretching to stay continuous.
+                const a = window.__audioStat;
+                const audioTxt = a && a.rate ? ` · audio ${a.rate.toFixed(2)}x` : '';
+                // Pacing telemetry from the worker (clamp firings, burst exit
+                // causes, max single-burst frame jump, hidden flag). Read it
+                // with __pace() when diagnosing speed issues.
+                if (m.pace) window.__lastPace = m.pace;
+                const tpsTxt = (typeof m.tps === 'number') ? ` · ${m.tps.toFixed(0)}t/s` : '';
+                // Auto-detail indicator: which render mode the guest runs + headroom state.
+                const dTxt = m.detail ? ` · detail:${m.detail}${m.autoDetail ? '(auto)' : '(manual)'}` : '';
+                $('stats').textContent =
+                    `MIPS: ${m.mips.toFixed(1)} · FPS: ${m.fps.toFixed(0)}/35${tpsTxt} · drawn ${m.drawn.toFixed(0)}${audioTxt}${dTxt} · ${m.instM.toFixed(1)}M inst`;
+                // One-click reboot to high when auto-detail latched sustained headroom
+                // (auto never switches low->high live: the 208px-bar hazard).
+                const rb = $('btnReHi');
+                if (rb) rb.style.display = (m.detail === 'low' && m.detailReadyHigh) ? '' : 'none';
             }
-            // Audio health: playback rate vs correct pitch (1.00 = in tune).
-            // Below 1.0 means the guest is producing audio slower than
-            // realtime and the worklet is stretching to stay continuous.
-            const a = window.__audioStat;
-            const audioTxt = a && a.rate ? ` · audio ${a.rate.toFixed(2)}x` : '';
-            // Pacing telemetry from the worker (clamp firings, burst exit
-            // causes, max single-burst frame jump, hidden flag). Read it
-            // with __pace() when diagnosing speed issues.
-            if (m.pace) window.__lastPace = m.pace;
-            const tpsTxt = (typeof m.tps === 'number') ? ` · ${m.tps.toFixed(0)}t/s` : '';
-            // Auto-detail indicator: which render mode the guest runs + headroom state.
-            const dTxt = m.detail ? ` · detail:${m.detail}${m.autoDetail ? '(auto)' : '(manual)'}` : '';
-            $('stats').textContent =
-                `MIPS: ${m.mips.toFixed(1)} · FPS: ${m.fps.toFixed(0)}/35${tpsTxt} · drawn ${m.drawn.toFixed(0)}${audioTxt}${dTxt} · ${m.instM.toFixed(1)}M inst`;
-            // One-click reboot to high when auto-detail latched sustained headroom
-            // (auto never switches low->high live: the 208px-bar hazard).
-            const rb = $('btnReHi');
-            if (rb) rb.style.display = (m.detail === 'low' && m.detailReadyHigh) ? '' : 'none';
             break;
         case 'save':
             try {

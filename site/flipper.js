@@ -232,6 +232,7 @@ function appendUart(chunk) {
   try { text = typeof chunk === 'string' ? chunk : String.fromCharCode(...chunk); }
   catch { text = String(chunk); }
   if (text.includes('Startup complete')) startupSeen = true;
+  // eslint-disable-next-line no-control-regex
   uartBuf += text.replace(/\x1b\[[0-9;]*m/g, '').replace(/\r/g, '');
   if (uartBuf.length > 200000) uartBuf = uartBuf.slice(-100000);
   paintUart(false);
