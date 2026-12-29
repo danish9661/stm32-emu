@@ -38,8 +38,8 @@ noLoad.set([0x7F, 0x45, 0x4C, 0x46, 1, 1]); // ELF32 LE
 noLoad[18] = 0xFE; noLoad[19] = 0x00; // e_type = ET_NONE-ish (accept)
 noLoad[20] = 0x28; noLoad[21] = 0x00; // e_machine = ARM
 noLoad[40] = 52; // e_ehsize
-noLoad[44] = 32; // e_phentsize
-noLoad[46] = 0; // e_phnum = 0  -> no PT_LOAD
+noLoad[42] = 32; // e_phentsize
+noLoad[44] = 0; // e_phnum = 0  -> no PT_LOAD
 threw = false;
 try { parseElf(noLoad); } catch (e) { threw = /PT_LOAD/.test(e.message); }
 check(threw, 'ELF without PT_LOAD segments is rejected');

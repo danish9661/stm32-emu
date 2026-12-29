@@ -23,7 +23,7 @@ const svdFor = (f) => svdCache[f] || (svdCache[f] = readFileSync(resolve(__dirna
 const wasmBytes = new Uint8Array(readFileSync(resolve(__dirname, 'site/vendor/stm32_periph_wasm_bg.wasm')));
 const pkg = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf8'));
 
-const USAGE = `stm32-emu — run an STM32F4 firmware image in the emulator
+const USAGE = `stm32-emu — run an STM32 firmware image in the emulator (${Object.keys(CHIPS).length} chips)
 
 Usage:
   stm32-emu <firmware> [options]
@@ -34,7 +34,8 @@ Arguments:
 Options:
   -n, --inst <N>        instruction budget to run (default 20000000)
   -f, --format <fmt>    firmware format: auto|bin|hex|elf (default auto)
-  -c, --chip <chip>     chip: stm32f401|stm32f411|stm32f407|stm32f407ve|stm32f429 (default stm32f407)
+  -c, --chip <chip>     chip key (default stm32f407; e.g. stm32f401, stm32f103cb, stm32h743zi)
+  -i, --irqs            enable guest IRQ handlers between batches
   -v, --verbose         trace guest PCs to stderr (capped per step)
   -l, --lowpower        halt on WFI/WFE and advance the virtual RTC until wakeup
   -h, --help            show this help
@@ -66,26 +67,31 @@ async function main() {
     let inst = 20000000;
     let format = 'auto';
     let chipKey = 'stm32f407';
+    let enableIrqs = false;
     let verbose = false;
     let lowpower = false;
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
         if (a === '-h' || a === '--help') { process.stdout.write(USAGE); process.exit(0); }
         if (a === '-V' || a === '--version') { process.stdout.write(`stm32-emu ${pkg.version}\n`); process.exit(0); }
+        if (a === '-i' || a === '--irqs') { enableIrqs = true; continue; }
         if (a === '-v' || a === '--verbose') { verbose = true; continue; }
         if (a === '-l' || a === '--lowpower') { lowpower = true; continue; }
         if (a === '-n' || a === '--inst') {
+            if (i + 1 >= args.length) fail(`missing value for ${a}`);
             const v = args[++i];
             inst = Number(v);
-            if (!Number.isFinite(inst) || inst <= 0) fail(`invalid --inst value: ${v}`);
+            if (!Number.isInteger(inst) || inst <= 0) fail(`invalid --inst value: ${v}`);
             continue;
         }
         if (a === '-f' || a === '--format') {
+            if (i + 1 >= args.length) fail(`missing value for ${a}`);
             format = args[++i];
             if (!['auto', 'bin', 'hex', 'elf'].includes(format)) fail(`invalid --format: ${format}`);
             continue;
         }
         if (a === '-c' || a === '--chip') {
+            if (i + 1 >= args.length) fail(`missing value for ${a}`);
             chipKey = String(args[++i] || '').toLowerCase();
             if (!CHIPS[chipKey]) fail(`invalid --chip: ${args[i]} (have: ${Object.keys(CHIPS).join(', ')})`);
             continue;
@@ -103,16 +109,17 @@ async function main() {
         fail(`cannot read firmware '${firmwarePath}': ${e.message}`);
     }
 
+    const chip = chipInfo(chipKey);
     const fmt = detectFormat(raw, format);
     let firmware, extra_mem = [];
     try {
         if (fmt === 'elf') {
-            const elf = parseElf(raw);
+            const elf = parseElf(raw, chip.flash_size, chip.ram_size);
             if (!elf.flash) fail('ELF contains no FLASH segment (expected a segment at 0x08000000)');
             firmware = elf.flash;
             extra_mem = elf.extraMem || [];
         } else if (fmt === 'hex') {
-            const hex = parseIntelHex(Buffer.from(raw).toString('latin1'));
+            const hex = parseIntelHex(Buffer.from(raw).toString('latin1'), chip.flash_size, chip.ram_size);
             if (!hex.flash) fail('Intel HEX contains no FLASH records (expected data in the 0x08000000 range)');
             firmware = hex.flash;
         } else {
@@ -124,7 +131,6 @@ async function main() {
 
     let emu;
     try {
-        const chip = chipInfo(chipKey);
         emu = await createEmulator({
             firmware, bindings,
             svdXml: svdFor(chip.svd), svdFile: chip.svd,
@@ -133,7 +139,7 @@ async function main() {
             chipHint: chip.svd.replace(/\.svd$/, ''),
             ...(chip.strictCm0 ? { strictCm0: true } : {}),
             ...(chip.strictCm3 ? { strictCm3: true } : {}),
-            extra_mem, lowpower,
+            extra_mem, lowpower, enable_irqs: enableIrqs,
         });
     } catch (e) {
         fail(`emulator failed to load firmware: ${e.message}`);

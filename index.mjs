@@ -9,6 +9,9 @@ import { FIRMWARES } from './site/firmware.js';
 import { LED, Button, Pwm, Servo, I2cRegisterDevice, Potentiometer, CameraSensor, DacLoad, RngNoise, I2cPeer, UsbLink, UlpiMeter, UartBaud, NandEcc } from './site/components.js';
 import { STM32F4, GPIOPin, GPIO, USART, SPI, I2C, DMAStream, DMAController, Display, CHIPS, chipInfo } from './site/stm32f4.js';
 
+const svdXml = readFileSync(new URL('./site/vendor/stm32f407.svd', import.meta.url), 'utf8');
+const wasmBytes = new Uint8Array(readFileSync(new URL('./site/vendor/stm32_periph_wasm_bg.wasm', import.meta.url)));
+
 // Node consumers get a one-call setup that injects the bundled assets. The
 // `firmware` option is optional (defer to loadBin/loadHex/loadELF after
 // create), matching the rp2040js / avr8js ergonomics.
@@ -19,9 +22,6 @@ import { STM32F4, GPIOPin, GPIO, USART, SPI, I2C, DMAStream, DMAController, Disp
 STM32F4.create = (opts = {}) => STM32F4._create({
     bindings, wasmInit: wasmBytes, ...opts,
 });
-
-const svdXml = readFileSync(new URL('./site/vendor/stm32f407.svd', import.meta.url), 'utf8');
-const wasmBytes = new Uint8Array(readFileSync(new URL('./site/vendor/stm32_periph_wasm_bg.wasm', import.meta.url)));
 
 // Decode a base64-encoded firmware from FIRMWARES.
 // Uses single-pass Uint8Array.from for fewer allocations than manual loop.

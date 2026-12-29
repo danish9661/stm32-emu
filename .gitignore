@@ -15,3 +15,9 @@ firmware/freertos_test/**/*.o
 /website/.docusaurus
 no/
 tmp_test2.mjs
+# Crash dumps and local build locks
+*.core
+.build.lock
+.pw-scratch-build.lock
+stm32-periph-wasm/.build.lock
+stm32-periph-wasm/.pw-scratch-build.lock

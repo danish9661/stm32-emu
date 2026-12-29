@@ -70,10 +70,18 @@ let lowpower = false;
 let maxInst = 0; // 0 = run until client stops
 let chipKey = 'stm32f407';
 for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--port') port = Number(args[++i]) || 8234;
+    if (args[i] === '--port') {
+        const v = Number(args[++i]);
+        if (!Number.isInteger(v) || v < 1 || v > 65535) { console.error(`invalid --port: ${args[i]} (expected 1-65535)`); process.exit(2); }
+        port = v;
+    }
     else if (args[i] === '--firmware' || args[i] === '-f') firmwarePath = args[++i];
     else if (args[i] === '--lowpower' || args[i] === '-l') lowpower = true;
-    else if (args[i] === '--inst' || args[i] === '-n') maxInst = Number(args[++i]) || 0;
+    else if (args[i] === '--inst' || args[i] === '-n') {
+        const v = Number(args[++i]);
+        if (!Number.isInteger(v) || v <= 0) { console.error(`invalid --inst: ${args[i]} (expected positive integer)`); process.exit(2); }
+        maxInst = v;
+    }
     else if (args[i] === '--chip' || args[i] === '-c') {
         chipKey = String(args[++i] || '').toLowerCase();
         if (!CHIPS[chipKey]) { console.error(`invalid --chip: ${args[i]} (have: ${Object.keys(CHIPS).join(', ')})`); process.exit(2); }
@@ -97,11 +105,13 @@ function loadFirmware(path) {
     const fmt = detectFormat(raw);
     let firmware, extra_mem = [];
     if (fmt === 'elf') {
-        const elf = parseElf(raw);
+        const elf = parseElf(raw, chip.flash_size, chip.ram_size);
+        if (!elf.flash) throw new Error('ELF contains no FLASH segment (expected 0x08000000)');
         firmware = elf.flash;
         extra_mem = elf.extraMem || [];
     } else if (fmt === 'hex') {
-        const hex = parseIntelHex(Buffer.from(raw).toString('latin1'));
+        const hex = parseIntelHex(Buffer.from(raw).toString('latin1'), chip.flash_size, chip.ram_size);
+        if (!hex.flash) throw new Error('Intel HEX contains no FLASH records (expected 0x08000000)');
         firmware = hex.flash;
     } else {
         firmware = raw;
@@ -125,10 +135,8 @@ const MSG = {
     RESET_CPU_OK: 0x97, NRST_OK: 0x98,
 };
 
-function u8(v) { return v & 0xFF; }
-function u16LE(buf, off) { return buf[off] | (buf[off + 1] << 8); }
-function u32LE(buf, off) { return buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24); }
-function s16LE(buf, off) { const v = u16LE(buf, off); return v > 0x7FFF ? v - 0x10000 : v; }
+function u16LE(buf, off) { return (buf[off] | (buf[off + 1] << 8)) >>> 0; }
+function u32LE(buf, off) { return (buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)) >>> 0; }
 
 function packU32LE(v) {
     return new Uint8Array([v & 0xFF, (v >>> 8) & 0xFF, (v >>> 16) & 0xFF, (v >>> 24) & 0xFF]);
@@ -143,56 +151,56 @@ function encodeResp(type, id, ...payloads) {
     return out;
 }
 
+const textEncoder = new TextEncoder();
+
 function encodeError(id, msg) {
-    const enc = new TextEncoder().encode(msg);
+    const raw = textEncoder.encode(String(msg));
+    const enc = raw.length > 0xFFFF ? raw.subarray(0, 0xFFFF) : raw;
     return encodeResp(MSG.ERROR, id, new Uint8Array([enc.length & 0xFF, (enc.length >> 8) & 0xFF]), enc);
 }
 
 // ── Security helpers ────────────────────────────────────────────────────
-const MAX_FLASH_LEN = 1 << 20; // 1 MB
+const MAX_FLASH_LEN = Math.max(1 << 20, chip.flash_size || 0); // at least 1 MB or chip flash size
 const MAX_ETH_LEN = 2048;
 const MAX_UART_LEN = 4096;
 const MAX_SPI_LEN = 4096;
 const MAX_I2C_LEN = 4096;
+const FLASH_END = 0x08000000 + Math.max(0x100000, chip.flash_size || 0);
+const RAM_END = 0x20000000 + Math.max(0x40000, chip.ram_size || 0);
 function isAllowedAddr(addr) {
-    if (addr >= 0x08000000 && addr < 0x08100000) return true;
-    if (addr >= 0x20000000 && addr < 0x20040000) return true;
-    if (addr >= 0x40000000 && addr < 0xB0000000) return true;
-    if (addr >= 0xE0000000 && addr < 0xE1000000) return true;
-    if (addr >= 0xB8000000 && addr < 0xC8000000) return true; // WAD / EXTRAM (doom)
+    const a = addr >>> 0;
+    if (a >= 0x08000000 && a < FLASH_END) return true;
+    if (a >= 0x20000000 && a < RAM_END) return true;
+    if (a >= 0x40000000 && a < 0xB0000000) return true;
+    if (a >= 0xE0000000 && a < 0xE1000000) return true;
+    if (a >= 0xB8000000 && a < 0xC8000000) return true; // WAD / EXTRAM (doom)
     return false;
 }
 
-// ── UART drain → push to browser ───────────────────────────────────────────
-let uartDrainTimer = null;
-function scheduleUartDrain(ws, emu) {
-    if (uartDrainTimer) return;
-    uartDrainTimer = setTimeout(() => {
-        uartDrainTimer = null;
-        if (!emu || ws.readyState !== 1) return;
-        const u = emu.drainUart();
-        if (u && u.length) {
-            const enc = new TextEncoder().encode(u);
-            const msg = new Uint8Array(3 + enc.length);
-            msg[0] = MSG.PUSH_UART;
-            msg[1] = enc.length & 0xFF;
-            msg[2] = (enc.length >> 8) & 0xFF;
-            msg.set(enc, 3);
-            try { ws.send(msg); } catch {}
-        }
-    }, 5);
+// ── UART drain → push to browser (chunked to fit u16 header) ───────────────
+function pushUart(ws, emu) {
+    if (!emu || ws.readyState !== 1) return;
+    const u = emu.drainUart();
+    if (!u || !u.length) return;
+    const enc = textEncoder.encode(u);
+    for (let off = 0; off < enc.length; off += 0xFFFF) {
+        const chunk = enc.subarray(off, Math.min(off + 0xFFFF, enc.length));
+        const msg = new Uint8Array(3 + chunk.length);
+        msg[0] = MSG.PUSH_UART;
+        msg[1] = chunk.length & 0xFF;
+        msg[2] = (chunk.length >> 8) & 0xFF;
+        msg.set(chunk, 3);
+        try { ws.send(msg); } catch {}
+    }
 }
 
 // ── per-connection state ───────────────────────────────────────────────────
 async function handleConnection(ws) {
     let emu = null;
-    let stepping = false;
     let drainTimer = null;
     let gpioTimer = null;
-    let firmwareLoaded = false;
 
     const cleanup = () => {
-        if (uartDrainTimer) { clearTimeout(uartDrainTimer); uartDrainTimer = null; }
         if (drainTimer) { clearInterval(drainTimer); drainTimer = null; }
         if (gpioTimer) { clearInterval(gpioTimer); gpioTimer = null; }
         if (emu) { try { emu.close(); } catch {} emu = null; }
@@ -200,6 +208,11 @@ async function handleConnection(ws) {
 
     ws.on('close', cleanup);
     ws.on('error', cleanup);
+
+    const chipFlags = {
+        ...(chip.strictCm0 ? { strictCm0: true } : {}),
+        ...(chip.strictCm3 ? { strictCm3: true } : {}),
+    };
 
     // If a firmware was specified on the CLI, load it immediately.
     if (firmwarePath) {
@@ -209,6 +222,7 @@ async function handleConnection(ws) {
                 firmware, bindings, svdXml, svdFile: chip.svd, wasmInit: wasmBytes,
                 flash_size: chip.flash_size, ram_size: chip.ram_size,
                 chipHint: chip.svd.replace(/\.svd$/, ''),
+                ...chipFlags,
                 extra_mem, lowpower,
                 onTx: (pkt) => {
                     if (ws.readyState !== 1) return;
@@ -219,7 +233,6 @@ async function handleConnection(ws) {
                     try { ws.send(msg); } catch {}
                 },
             });
-            firmwareLoaded = true;
             startPeriodicDrain();
         } catch (e) {
             console.error('ws-bridge: failed to load firmware:', e.message);
@@ -228,19 +241,7 @@ async function handleConnection(ws) {
 
     function startPeriodicDrain() {
         // Drain UART every 16ms (≈1 rAF) and push to browser.
-        drainTimer = setInterval(() => {
-            if (!emu || ws.readyState !== 1) return;
-            const u = emu.drainUart();
-            if (u && u.length) {
-                const enc = new TextEncoder().encode(u);
-                const msg = new Uint8Array(3 + enc.length);
-                msg[0] = MSG.PUSH_UART;
-                msg[1] = enc.length & 0xFF;
-                msg[2] = (enc.length >> 8) & 0xFF;
-                msg.set(enc, 3);
-                try { ws.send(msg); } catch {}
-            }
-        }, 16);
+        drainTimer = setInterval(() => pushUart(ws, emu), 16);
         // GPIO state push every 250ms (lightweight — 5 reads).
         gpioTimer = setInterval(() => {
             if (!emu || ws.readyState !== 1) return;
@@ -270,8 +271,9 @@ async function handleConnection(ws) {
         try {
             switch (type) {
                 case MSG.STEP: {
-                    if (!emu) { ws.send(encodeError(u32LE(buf, 1), 'no firmware loaded')); break; }
+                    if (buf.length < 5) break;
                     const id = u32LE(buf, 1);
+                    if (!emu) { ws.send(encodeError(id, 'no firmware loaded')); break; }
                     const maxInst = buf.length >= 9 ? u32LE(buf, 5) : 100000;
                     const r = emu.step(maxInst);
                     // Send STEP_RESP
@@ -281,17 +283,8 @@ async function handleConnection(ws) {
                     new DataView(resp.buffer).setUint32(5, r.instCount, true);
                     resp[9] = r.stopped ? 1 : 0;
                     try { ws.send(resp); } catch {}
-                    // Drain any pending UART
-                    const u = emu.drainUart();
-                    if (u && u.length) {
-                        const enc = new TextEncoder().encode(u);
-                        const msg = new Uint8Array(3 + enc.length);
-                        msg[0] = MSG.PUSH_UART;
-                        msg[1] = enc.length & 0xFF;
-                        msg[2] = (enc.length >> 8) & 0xFF;
-                        msg.set(enc, 3);
-                        try { ws.send(msg); } catch {}
-                    }
+                    // Drain any pending UART (chunked to u16 length)
+                    pushUart(ws, emu);
                     if (r.stopped) {
                         try { ws.send(new Uint8Array([MSG.STOPPED])); } catch {}
                     }
@@ -309,8 +302,9 @@ async function handleConnection(ws) {
                     // Host reset button: CPU back to vector table,
                     // peripherals keep state (emu.reset() is the legacy
                     // alias for the same path).
-                    if (!emu) { ws.send(encodeError(u32LE(buf, 1), 'no firmware loaded')); break; }
+                    if (buf.length < 5) break;
                     const id = u32LE(buf, 1);
+                    if (!emu) { ws.send(encodeError(id, 'no firmware loaded')); break; }
                     try {
                         if (typeof emu.resetCpu === 'function') emu.resetCpu();
                         else emu.reset();
@@ -323,8 +317,9 @@ async function handleConnection(ws) {
                 case MSG.SET_NRST: {
                     // NRST pin hold: level byte 0 = release, 1 = assert,
                     // 2 = query. Replies NRST_OK + [state:u8].
-                    if (!emu) { ws.send(encodeError(u32LE(buf, 1), 'no firmware loaded')); break; }
+                    if (buf.length < 5) break;
                     const id = u32LE(buf, 1);
+                    if (!emu) { ws.send(encodeError(id, 'no firmware loaded')); break; }
                     try {
                         const level = buf.length >= 6 ? buf[5] : 2;
                         let state = false;
@@ -339,6 +334,7 @@ async function handleConnection(ws) {
                     break;
                 }
                 case MSG.LOAD_IMAGE: {
+                    if (buf.length < 9) break;
                     const id = u32LE(buf, 1);
                     const flashLen = u32LE(buf, 5);
                     if (flashLen > MAX_FLASH_LEN || 9 + flashLen > buf.length) {
@@ -355,7 +351,9 @@ async function handleConnection(ws) {
                             firmware: new Uint8Array(flash), bindings,
                             svdXml, svdFile: chip.svd, wasmInit: wasmBytes,
                             flash_size: chip.flash_size, ram_size: chip.ram_size,
-                            chipHint: chip.svd.replace(/\.svd$/, ''), lowpower,
+                            chipHint: chip.svd.replace(/\.svd$/, ''),
+                            ...chipFlags,
+                            lowpower,
                             onTx: (pkt) => {
                                 if (ws.readyState !== 1) return;
                                 const msg = new Uint8Array(5 + pkt.length);
@@ -365,7 +363,6 @@ async function handleConnection(ws) {
                                 try { ws.send(msg); } catch {}
                             },
                         });
-                        firmwareLoaded = true;
                         startPeriodicDrain();
                         try { ws.send(encodeResp(MSG.LOAD_OK, id, new Uint8Array(4))); } catch {}
                     } catch (e) {
@@ -374,8 +371,9 @@ async function handleConnection(ws) {
                     break;
                 }
                 case MSG.READ32: {
-                    if (!emu) { ws.send(encodeError(u32LE(buf, 1), 'no firmware loaded')); break; }
+                    if (buf.length < 9) break;
                     const id = u32LE(buf, 1);
+                    if (!emu) { ws.send(encodeError(id, 'no firmware loaded')); break; }
                     const addr = u32LE(buf, 5);
                     if (!isAllowedAddr(addr)) {
                         try { ws.send(encodeError(id, `address 0x${addr.toString(16)} not allowed`)); } catch {}
@@ -390,8 +388,9 @@ async function handleConnection(ws) {
                     break;
                 }
                 case MSG.WRITE32: {
-                    if (!emu) { ws.send(encodeError(u32LE(buf, 1), 'no firmware loaded')); break; }
+                    if (buf.length < 13) break;
                     const id = u32LE(buf, 1);
+                    if (!emu) { ws.send(encodeError(id, 'no firmware loaded')); break; }
                     const addr = u32LE(buf, 5);
                     const value = u32LE(buf, 9);
                     if (!isAllowedAddr(addr)) {
@@ -407,10 +406,12 @@ async function handleConnection(ws) {
                     break;
                 }
                 case MSG.GET_REGS: {
-                    if (!emu) { ws.send(encodeError(u32LE(buf, 1), 'no firmware loaded')); break; }
+                    if (buf.length < 5) break;
                     const id = u32LE(buf, 1);
+                    if (!emu) { ws.send(encodeError(id, 'no firmware loaded')); break; }
                     try {
                         const regs = emu.getRegisters();
+                        // Fixed 36×u32 wire frame for remote-emu.js compatibility (slots 0..15 populated).
                         const out = new Uint8Array(1 + 4 + 36 * 4);
                         out[0] = MSG.REGS_RESP;
                         new DataView(out.buffer).setUint32(1, id, true);
@@ -425,8 +426,9 @@ async function handleConnection(ws) {
                     break;
                 }
                 case MSG.GET_FPREGS: {
-                    if (!emu) { ws.send(encodeError(u32LE(buf, 1), 'no firmware loaded')); break; }
+                    if (buf.length < 5) break;
                     const id = u32LE(buf, 1);
+                    if (!emu) { ws.send(encodeError(id, 'no firmware loaded')); break; }
                     try {
                         const st = emu.getFpuState();
                         const out = new Uint8Array(1 + 4 + 33 * 4);
@@ -444,8 +446,9 @@ async function handleConnection(ws) {
                     break;
                 }
                 case MSG.SET_FPREG: {
-                    if (!emu) { ws.send(encodeError(u32LE(buf, 1), 'no firmware loaded')); break; }
+                    if (buf.length < 10) break;
                     const id = u32LE(buf, 1);
+                    if (!emu) { ws.send(encodeError(id, 'no firmware loaded')); break; }
                     try {
                         const idx = buf[5];
                         const v = u32LE(buf, 6);
@@ -459,7 +462,7 @@ async function handleConnection(ws) {
                     break;
                 }
                 case MSG.ETH_RX: {
-                    if (!emu) break;
+                    if (!emu || buf.length < 5) break;
                     const len = u32LE(buf, 1);
                     if (len > MAX_ETH_LEN || 5 + len > buf.length) break;
                     const frame = new Uint8Array(buf.buffer, buf.byteOffset + 5, len);
@@ -467,7 +470,7 @@ async function handleConnection(ws) {
                     break;
                 }
                 case MSG.CAN_RX: {
-                    if (!emu) break;
+                    if (!emu || buf.length < 12) break;
                     const canId = u16LE(buf, 1);
                     const dlc = buf[3];
                     const data = buf.slice(4, 4 + 8);
@@ -475,7 +478,7 @@ async function handleConnection(ws) {
                     break;
                 }
                 case MSG.UART_TX: {
-                    if (!emu) break;
+                    if (!emu || buf.length < 3) break;
                     const len = u16LE(buf, 1);
                     if (len > MAX_UART_LEN || 3 + len > buf.length) break;
                     const bytes = buf.slice(3, 3 + len);
@@ -483,7 +486,7 @@ async function handleConnection(ws) {
                     // serial-input target dropdown). Absent = firmware's own
                     // uart_addr (legacy behavior, unchanged).
                     if (3 + len + 4 <= buf.length && typeof emu.sendUartTo === 'function') {
-                        const addr = (buf[3 + len] | (buf[3 + len + 1] << 8) | (buf[3 + len + 2] << 16) | (buf[3 + len + 3] << 24)) >>> 0;
+                        const addr = u32LE(buf, 3 + len);
                         emu.sendUartTo(addr, bytes);
                     } else {
                         emu.sendUart(bytes);
@@ -491,7 +494,7 @@ async function handleConnection(ws) {
                     break;
                 }
                 case MSG.SET_INPUT: {
-                    if (!emu) break;
+                    if (!emu || buf.length < 3) break;
                     const pinLen = buf[1];
                     if (pinLen > 8 || 2 + pinLen >= buf.length) break;
                     const pinName = buf.slice(2, 2 + pinLen).toString('ascii');
@@ -501,7 +504,7 @@ async function handleConnection(ws) {
                     break;
                 }
                 case MSG.SPI_MISO: {
-                    if (!emu) break;
+                    if (!emu || buf.length < 4) break;
                     const periphLen = buf[1];
                     if (periphLen > 16 || 2 + periphLen + 2 > buf.length) break;
                     const periph = buf.slice(2, 2 + periphLen).toString('ascii');
@@ -512,7 +515,7 @@ async function handleConnection(ws) {
                     break;
                 }
                 case MSG.I2C_RX: {
-                    if (!emu) break;
+                    if (!emu || buf.length < 4) break;
                     const periphLen = buf[1];
                     if (periphLen > 16 || 2 + periphLen + 2 > buf.length) break;
                     const periph = buf.slice(2, 2 + periphLen).toString('ascii');
@@ -546,8 +549,8 @@ const wss = new WebSocketServer({
         try {
             const u = new URL(origin);
             if (u.hostname === 'localhost' || u.hostname === '127.0.0.1' || u.hostname === '::1') return cb(true);
-            // Allow GitHub Pages https origin for the hosted console when user explicitly connects
-            if (u.hostname.endsWith('github.io')) return cb(true);
+            // Allow hosted console origins (GitHub Pages + custom domain)
+            if (u.hostname.endsWith('github.io') || u.hostname === 'stm32-emu.danish9661.me') return cb(true);
         } catch {}
         console.warn(`ws-bridge: rejecting origin ${origin}`);
         cb(false, 403, 'Origin not allowed');
@@ -560,9 +563,8 @@ console.log('  waiting for browser connections…');
 wss.on('connection', (ws, req) => {
     const ip = req.socket.remoteAddress;
     console.log(`ws-bridge: client connected from ${ip} origin=${req.headers.origin||'none'}`);
-    // Simple per-IP rate limit: 100 msgs/sec
+    // Simple per-IP rate limit: 200 msgs/sec
     let msgCount = 0, windowStart = Date.now();
-    const origEmit = ws.emit.bind(ws);
     ws.on('message', () => {
         const now = Date.now();
         if (now - windowStart > 1000) { windowStart = now; msgCount = 0; }

@@ -33,12 +33,14 @@ try {
 
 let session = null;      // { emu, firmware, components: Map }
 
+const PKG_VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
 // ── CLI surface for the bin: stm32f4-mcp --help / --version ──
 // Printed before the stdio MCP transport starts (stdout is the JSON-RPC
 // channel once running, so we must exit before connecting).
 if (process.argv.includes('--help') || process.argv.includes('-h')) {
     process.stdout.write(
-        'stm32f4-mcp — MCP server exposing the STM32F407 emulator.\n\n' +
+        `stm32f4-mcp — MCP server exposing the STM32 emulator (${Object.keys(CHIPS).length} chips).\n\n` +
         'Usage: stm32f4-mcp [--help] [--version]\n\n' +
         'Speaks MCP over stdio (JSON-RPC). Connect it from an MCP client such\n' +
         'as Claude Code or Claude Desktop. Optional peer deps:\n' +
@@ -47,8 +49,7 @@ if (process.argv.includes('--help') || process.argv.includes('-h')) {
     process.exit(0);
 }
 if (process.argv.includes('--version') || process.argv.includes('-V')) {
-    const ver = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
-    process.stdout.write(`stm32f4-mcp ${ver}\n`);
+    process.stdout.write(`stm32f4-mcp ${PKG_VERSION}\n`);
     process.exit(0);
 }
 let componentSeq = 0;
@@ -61,7 +62,7 @@ function requireSession() {
     return session;
 }
 
-const server = new McpServer({ name: 'stm32-emu', version: '1.6.0' });
+const server = new McpServer({ name: 'stm32-emu', version: PKG_VERSION });
 
 server.registerTool('list_firmwares', {
     description: 'List the firmware images bundled with the emulator that load_firmware accepts.',
@@ -76,16 +77,17 @@ server.registerTool('load_firmware', {
         chip: z.string().optional().describe(`chip variant: ${Object.keys(CHIPS).join('|')} (default stm32f407)`),
     },
 }, async ({ firmware, enable_irqs = false, chip = 'stm32f407' }) => {
+    const chipKey = String(chip).toLowerCase();
     if (!FIRMWARES[firmware]) return err(`unknown firmware '${firmware}' (have: ${Object.keys(FIRMWARES).join(', ')})`);
-    if (!CHIPS[chip]) return err(`unknown chip '${chip}' (have: ${Object.keys(CHIPS).join(', ')})`);
+    if (!CHIPS[chipKey]) return err(`unknown chip '${chip}' (have: ${Object.keys(CHIPS).join(', ')})`);
     const replaced = session !== null;
     if (session) { try { session.emu.close(); } catch {} }
-    const emu = await createSTM32F407({ firmware, enable_irqs, chip });
+    const emu = await createSTM32F407({ firmware, enable_irqs, chip: chipKey });
     session = { emu, firmware, components: new Map() };
     componentSeq = 0;
     return text({
         loaded: firmware,
-        chip,
+        chip: chipKey,
         enable_irqs,
         note: replaced
             ? 'Replaced a previous session. Peripheral state is process-global in the wasm model, so switching firmware in one process can misbehave (see docs/components.md) — restart this server for a fully clean boot.'
@@ -112,8 +114,9 @@ server.registerTool('send_uart', {
     inputSchema: { text: z.string() },
 }, async ({ text: s }) => {
     const { emu } = requireSession();
-    emu.sendUart([...s].map((c) => c.charCodeAt(0)));
-    return text(`sent ${s.length} byte(s)`);
+    const bytes = [...Buffer.from(s, 'utf8')];
+    emu.sendUart(bytes);
+    return text(`sent ${bytes.length} byte(s)`);
 });
 
 server.registerTool('read_pin', {
@@ -166,10 +169,14 @@ server.registerTool('read_registers', {
 
 server.registerTool('read_memory', {
     description: 'Read a 32-bit word from guest memory (flash, SRAM, or a peripheral register).',
-    inputSchema: { address: z.number().int().describe('absolute address, e.g. 0x40020014 for GPIOA_ODR') },
+    inputSchema: { address: z.union([z.number().int(), z.string()]).describe('absolute address (number or hex string), e.g. 0x40020014 for GPIOA_ODR') },
 }, async ({ address }) => {
-    const v = requireSession().emu.read32(address);
-    return text({ address: '0x' + (address >>> 0).toString(16), value: '0x' + (v >>> 0).toString(16), decimal: v });
+    const addr = typeof address === 'string' ? Number(address) : address;
+    if (!Number.isInteger(addr) || addr < 0 || addr > 0xFFFFFFFF) {
+        return err(`invalid address '${address}' (expected uint32 in 0..0xFFFFFFFF)`);
+    }
+    const v = requireSession().emu.read32(addr) >>> 0;
+    return text({ address: '0x' + (addr >>> 0).toString(16), value: '0x' + v.toString(16), decimal: v });
 });
 
 server.registerTool('attach_component', {
@@ -275,8 +282,28 @@ server.registerTool('read_fpu', {
     return text({ s: s.s.map((v) => '0x' + (v >>> 0).toString(16)), fpscr: '0x' + (s.fpscr >>> 0).toString(16) });
 });
 
+server.registerTool('start_trace', {
+    description: 'Enable guest-PC tracing into the trace buffer. Drain collected PCs with read_trace.',
+    inputSchema: {},
+}, async () => {
+    const { emu } = requireSession();
+    if (typeof emu.traceStart !== 'function') return err('tracing not exposed by this backend');
+    emu.traceStart();
+    return text('tracing started');
+});
+
+server.registerTool('stop_trace', {
+    description: 'Disable guest-PC tracing.',
+    inputSchema: {},
+}, async () => {
+    const { emu } = requireSession();
+    if (typeof emu.traceStop !== 'function') return err('tracing not exposed by this backend');
+    emu.traceStop();
+    return text('tracing stopped');
+});
+
 server.registerTool('read_trace', {
-    description: 'Drain the guest-PC trace buffer (traceStart enables it, takeTrace drains). Empty unless tracing was started.',
+    description: 'Drain the guest-PC trace buffer (call start_trace first to enable it). Empty unless tracing was started.',
     inputSchema: {},
 }, async () => {
     const { emu } = requireSession();
@@ -285,7 +312,7 @@ server.registerTool('read_trace', {
 });
 
 server.registerTool('set_nrst', {
-    description: 'Hold (assert=true) or release the NRST line. While held, step() only advances the model clock — the CPU executes nothing, like real hardware in reset. Query with level omitted.',
+    description: 'Hold (level=true) or release (level=false) the NRST line. While held, step() only advances the model clock — the CPU executes nothing, like real hardware in reset. Query with level omitted.',
     inputSchema: { level: z.boolean().optional().describe('true = assert (hold in reset), false = release; omit to query') },
 }, async ({ level }) => {
     const { emu } = requireSession();

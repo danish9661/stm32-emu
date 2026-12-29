@@ -16,9 +16,16 @@ export function parseIntelHex(text, flashSize = 0x100000, ramSize = 0x20000) {
         line = line.trim();
         if (!line) continue;
         if (line[0] !== ':') throw new Error('invalid Intel HEX: a record line must start with ":" (got "' + line.slice(0, 16) + '...") — pass a .hex file or use --format bin/elf');
+        const hexBody = line.slice(1);
+        if (hexBody.length < 10 || (hexBody.length % 2) !== 0 || !/^[0-9a-fA-F]+$/.test(hexBody)) {
+            throw new Error('invalid Intel HEX: malformed hex record "' + line.slice(0, 16) + '"');
+        }
         const bytes = [];
-        for (let i = 1; i < line.length; i += 2) bytes.push(parseInt(line.slice(i, i + 2), 16));
+        for (let i = 0; i < hexBody.length; i += 2) bytes.push(parseInt(hexBody.slice(i, i + 2), 16));
         const count = bytes[0], addr = (bytes[1] << 8) | bytes[2], type = bytes[3];
+        if (count + 5 !== bytes.length) {
+            throw new Error('invalid Intel HEX: length mismatch on record "' + line.slice(0, 16) + '"');
+        }
         let sum = 0;
         for (const b of bytes) sum = (sum + b) & 0xFF;
         if (sum !== 0) throw new Error('invalid Intel HEX: checksum mismatch on record "' + line.slice(0, 16) + '" (file may be corrupt or not Intel HEX)');
@@ -28,9 +35,11 @@ export function parseIntelHex(text, flashSize = 0x100000, ramSize = 0x20000) {
         } else if (type === 0x01) {
             break;
         } else if (type === 0x04) {
+            if (count !== 2) throw new Error('invalid Intel HEX: extended linear address record must have 2 data bytes');
             base = ((data[0] << 8) | data[1]) << 16;
         } else if (type === 0x05) {
-            entry = (data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3];
+            if (count !== 4) throw new Error('invalid Intel HEX: start linear address record must have 4 data bytes');
+            entry = ((data[0] << 24) | (data[1] << 16) | (data[2] << 8) | data[3]) >>> 0;
         }
         // types 0x02/0x03 (segment) are rare; ignore
     }
@@ -51,17 +60,23 @@ export function parseIntelHex(text, flashSize = 0x100000, ramSize = 0x20000) {
 export function parseElf(bytes, flashSize = 0x100000, ramSize = 0x20000) {
     if (bytes.length < 52) throw new Error('not a valid ELF: file is only ' + bytes.length + ' bytes (an ELF needs >= 52); pass a compiled STM32F4 firmware (.elf/.bin/.hex)');
     const b = new Uint8Array(bytes);
-    if (b[0] !== 0x7F || b[1] !== 0x45 || b[2] !== 0x4C || b[3] !== 0x46)
-        throw new Error('not an ELF file (magic 0x' + (b[0].toString(16) + b[1].toString(16) + b[2].toString(16)) +
-            ', expected 7F454C46 "\\x7fELF"); pass a compiled STM32F4 firmware');
+    if (b[0] !== 0x7F || b[1] !== 0x45 || b[2] !== 0x4C || b[3] !== 0x46) {
+        const magic = [b[0], b[1], b[2], b[3]].map((x) => x.toString(16).padStart(2, '0')).join('');
+        throw new Error('not an ELF file (magic 0x' + magic +
+            ', expected 7f454c46 "\\x7fELF"); pass a compiled STM32 firmware');
+    }
     if (b[4] !== 1 || b[5] !== 1)
         throw new Error('unsupported ELF: only 32-bit little-endian is supported (got ei_class=0x' + b[4].toString(16) +
             ' ei_data=0x' + b[5].toString(16) + '); compile for an ARM Cortex-M target');
     const u32 = (o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
     const u16 = (o) => (b[o] | (b[o + 1] << 8)) >>> 0;
     const entry = u32(24);
-    const phoff = u32(28), shentsize = u16(46), shnum = u16(48), shstrndx = u16(50);
+    const phoff = u32(28), shentsize = u16(46), shnum = u16(48);
     const phentsize = u16(42), phnum = u16(44);
+
+    if (phnum > 0 && (phentsize < 32 || phoff + phnum * phentsize > b.length)) {
+        throw new Error('invalid ELF: program header table exceeds file length');
+    }
 
     const segments = [];
     for (let i = 0; i < phnum; i++) {
@@ -69,6 +84,9 @@ export function parseElf(bytes, flashSize = 0x100000, ramSize = 0x20000) {
         if (u32(o) !== 1) continue; // PT_LOAD
         const off = u32(o + 4), vaddr = u32(o + 8), paddr = u32(o + 12), filesz = u32(o + 16), memsz = u32(o + 20);
         if (!filesz) continue;
+        if (off + filesz > b.length) {
+            throw new Error(`invalid ELF: PT_LOAD segment at 0x${vaddr.toString(16)} exceeds file length`);
+        }
         segments.push({ vaddr, paddr, data: new Uint8Array(b.slice(off, off + filesz)), memsz });
     }
     if (segments.length === 0) throw new Error('ELF has no PT_LOAD segments — not a linked executable firmware (expected FLASH@0x08000000 / RAM@0x20000000 segments)');
@@ -100,7 +118,7 @@ export function parseElf(bytes, flashSize = 0x100000, ramSize = 0x20000) {
     }
 
     let symbols = null;
-    if (shentsize && shnum) {
+    if (shentsize >= 40 && shnum) {
         const shoff = u32(32);
         let symtab = null, strtab = null;
         for (let i = 0; i < shnum; i++) {
@@ -110,15 +128,18 @@ export function parseElf(bytes, flashSize = 0x100000, ramSize = 0x20000) {
             if (type === 2) symtab = { offset: u32(o + 16), size: u32(o + 20), entsize: u32(o + 36), link: u16(o + 24) };
             if (type === 3 && strtab === null) strtab = { offset: u32(o + 16), size: u32(o + 20) };
         }
-        if (symtab && strtab && symtab.entsize) {
+        if (symtab && strtab && symtab.entsize >= 16 &&
+            symtab.offset + symtab.size <= b.length &&
+            strtab.offset + strtab.size <= b.length) {
             symbols = [];
             const names = new Uint8Array(b.slice(strtab.offset, strtab.offset + strtab.size));
             const count = Math.floor(symtab.size / symtab.entsize);
             for (let i = 0; i < count; i++) {
                 const o = symtab.offset + i * symtab.entsize;
+                if (o + 16 > b.length) break;
                 const nameOff = u32(o), value = u32(o + 4), size = u32(o + 8);
                 const info = b[o + 12], shndx = u16(o + 14);
-                if (!nameOff || shndx === 0) continue; // no name or UNDEF
+                if (!nameOff || shndx === 0 || nameOff >= names.length) continue; // no name or UNDEF
                 const type = info & 0xF;
                 if (type !== 2 && type !== 1) continue; // funcs + objects only
                 let name = '';
@@ -134,14 +155,16 @@ export function parseElf(bytes, flashSize = 0x100000, ramSize = 0x20000) {
 
 // ── GCC linker map ─────────────────────────────────────────────────────────
 // Extracts "0x08000185                _start" style symbol lines.
-export function parseMap(text) {
+export function parseMap(text, flashSize = 0x100000, ramSize = 0x20000) {
     const symbols = [];
     const seen = new Set();
+    const flashEnd = 0x08000000 + flashSize;
+    const ramEnd = 0x20000000 + ramSize;
     for (const line of text.split(/\r?\n/)) {
         const m = line.match(/0x([0-9a-fA-F]{8,})\s+([_a-zA-Z][_a-zA-Z0-9$]*)/);
         if (!m) continue;
         const addr = parseInt(m[1], 16);
-        if (!((addr >= 0x08000000 && addr < 0x08100000) || (addr >= 0x20000000 && addr < 0x20020000))) continue;
+        if (!((addr >= 0x08000000 && addr < flashEnd) || (addr >= 0x20000000 && addr < ramEnd))) continue;
         if (seen.has(m[2])) continue;
         seen.add(m[2]);
         symbols.push({ name: m[2], addr });

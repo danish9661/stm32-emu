@@ -75,7 +75,8 @@ export async function createRemoteEmulator(url, opts = {}) {
     let reconnectDelay = reconnectBase;
     let reconnectTimer = null;
     let pingTimer = null;
-    let alive = true;              // set false on close, prevents reconnect
+    let alive = true;              // keepalive: set true on PONG, reset every 30s
+    let closed = false;            // set true on explicit close(), prevents reconnect
     let lastFirmware = null;       // { flash: Uint8Array } for auto-reconnect
     let wsReady = false;           // true once onopen fires
 
@@ -132,13 +133,15 @@ export async function createRemoteEmulator(url, opts = {}) {
             case MSG.PUSH_ETH: {
                 if (buf.length >= 5) {
                     const len = readU32(buf, 1);
-                    const frame = new Uint8Array(buf.buffer, buf.byteOffset + 5, len);
-                    if (onTx) onTx(frame);
+                    if (buf.length >= 5 + len) {
+                        const frame = new Uint8Array(buf.buffer, buf.byteOffset + 5, len);
+                        if (onTx) onTx(frame);
+                    }
                 }
                 break;
             }
             case MSG.PUSH_GPIO: {
-                if (onGpio) {
+                if (onGpio && buf.length >= 14) {
                     const bank = buf[1];
                     const idr = readU32(buf, 2);
                     const odr = readU32(buf, 6);
@@ -168,7 +171,8 @@ export async function createRemoteEmulator(url, opts = {}) {
                         pending.delete(id);
                         if (p.timer) clearTimeout(p.timer);
                         if (type === MSG.ERROR) {
-                            const msgLen = buf.length >= 7 ? (buf[5] | (buf[6] << 8)) : 0;
+                            const rawLen = buf.length >= 7 ? (buf[5] | (buf[6] << 8)) : 0;
+                            const msgLen = Math.min(rawLen, Math.max(0, buf.length - 7));
                             const msg = msgLen > 0 ? new TextDecoder().decode(buf.slice(7, 7 + msgLen)) : 'unknown error';
                             p.reject(new Error(msg));
                         } else {
@@ -187,7 +191,7 @@ export async function createRemoteEmulator(url, opts = {}) {
         setState(ConnectionState.DISCONNECTED);
         if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
         if (onDisconnect) onDisconnect();
-        if (alive) scheduleReconnect();
+        if (!closed) scheduleReconnect();
     }
 
     function handleError() {
@@ -440,7 +444,7 @@ export async function createRemoteEmulator(url, opts = {}) {
         },
 
         close() {
-            alive = false;                // prevent reconnect
+            closed = true;                // prevent reconnect
             if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
             if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
             rejectPending(new Error('adapter closed'));

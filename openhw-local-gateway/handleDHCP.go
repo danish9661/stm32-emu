@@ -82,7 +82,7 @@ func handleDHCP(msg []byte, packet gopacket.Packet, client *Client, room *Room) 
 		_, hasProxy := globalIPToPort[ipStr]
 		if !hasProxy {
 			port := 8080
-			for {
+			for port <= 65535 {
 				ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 				if err == nil {
 					globalIPToPort[ipStr] = port
@@ -97,7 +97,7 @@ func handleDHCP(msg []byte, packet gopacket.Packet, client *Client, room *Room) 
 						}
 					}(ln, ipStr, port)
 
-								fmt.Printf("[Port Forward] Mapped 127.0.0.1:%d -> %s:80\n", port, ipStr)
+					fmt.Printf("[Port Forward] Mapped 127.0.0.1:%d -> %s:80\n", port, ipStr)
 
 					// Send structured messages to the frontend
 					client.WriteMutex.Lock()
@@ -107,6 +107,9 @@ func handleDHCP(msg []byte, packet gopacket.Packet, client *Client, room *Room) 
 					break
 				}
 				port++
+			}
+			if _, ok := globalIPToPort[ipStr]; !ok {
+				fmt.Printf("[Port Forward] Exhausted available TCP ports for %s\n", ipStr)
 			}
 		}
 		dhcpMutex.Unlock()

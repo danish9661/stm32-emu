@@ -35,13 +35,17 @@ export function createNetSim({ log = () => {} } = {}) {
 
     const stats = { tx: 0, rx: 0, dhcpOffers: 0, dhcpAcks: 0, synAcks: 0, httpResponses: 0 };
 
+    const textDecoder = new TextDecoder();
+    const textEncoder = new TextEncoder();
+    const BCAST_IP = [255, 255, 255, 255];
+
     const cksum = (bytes) => {
         let sum = 0;
         for (let i = 0; i < bytes.length; i += 2) {
             const w = (bytes[i] << 8) | (i + 1 < bytes.length ? bytes[i + 1] : 0);
             sum += w;
         }
-        while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+        while (sum >>> 16) sum = (sum & 0xffff) + (sum >>> 16);
         return (~sum) & 0xffff;
     };
 
@@ -49,7 +53,8 @@ export function createNetSim({ log = () => {} } = {}) {
     const buildFrame = (dstIp, proto, udpOrTcpPayload) => {
         const ipLen = 20 + udpOrTcpPayload.length;
         const f = new Uint8Array(14 + ipLen);
-        f.set(dstIp === 255 ? [255,255,255,255,255,255] : clientMac, 0);
+        const isBcast = dstIp === 255;
+        f.set(isBcast ? [255,255,255,255,255,255] : clientMac, 0);
         f.set(SERVER_MAC, 6);
         f[12] = 0x08; f[13] = 0x00;
         const ip = 14;
@@ -57,7 +62,7 @@ export function createNetSim({ log = () => {} } = {}) {
         f[ip + 2] = ipLen >> 8; f[ip + 3] = ipLen & 0xff;
         f[ip + 8] = 128; f[ip + 9] = proto;
         f.set(SERVER_IP, ip + 12);
-        f.set(dstIp, ip + 16);
+        f.set(isBcast ? BCAST_IP : dstIp, ip + 16);
         const ck = cksum(f.subarray(ip, ip + 20));
         f[ip + 10] = ck >> 8; f[ip + 11] = ck & 0xff;
         f.set(udpOrTcpPayload, ip + 20);
@@ -183,12 +188,12 @@ export function createNetSim({ log = () => {} } = {}) {
         const et = (frame[12] << 8) | frame[13];
 
             if (et === 0x1234) { // eth_irq_test: echo PING -> PONG
-            if (new TextDecoder().decode(frame.subarray(14, 27)).includes('PING')) {
+            if (textDecoder.decode(frame.subarray(14, 27)).includes('PING')) {
                 const r = new Uint8Array(60);
                 r.set(frame.subarray(6, 12), 0);  // dst = requester MAC
                 r.set(frame.subarray(0, 6), 6);   // src = requester's dst MAC
                 r[12] = 0x12; r[13] = 0x34;
-                r.set(new TextEncoder().encode('ETH IRQ PONG'), 14);
+                r.set(textEncoder.encode('ETH IRQ PONG'), 14);
                 replies.push(r);
             }
             return replies;
@@ -278,19 +283,24 @@ export function createNetSim({ log = () => {} } = {}) {
             const dport = (frame[ipStart + 2] << 8) | frame[ipStart + 3];
             if (sport === 68 && dport === 67) {
                 const dhcp = frame.subarray(ipStart + 8);
+                if (dhcp.length < 241) return replies;
                 let mt = 0;
                 const opt = dhcp.subarray(240);
                 for (let o = 0; o < opt.length;) {
                     if (opt[o] === 0xff) break;
                     if (opt[o] === 0) { o++; continue; }
-                    if (opt[o] === 53) { mt = opt[o + 2]; break; }
-                    o += opt[o + 1] + 2;
+                    if (o + 1 >= opt.length) break;
+                    const olen = opt[o + 1];
+                    if (o + 2 + olen > opt.length) break;
+                    if (opt[o] === 53 && olen >= 1) { mt = opt[o + 2]; break; }
+                    o += olen + 2;
                 }
                 clientMac = Array.from(dhcp.subarray(28, 34));
                 lastMsgType = mt;
                 if (mt === 1) { // Discover -> Offer
                     stats.dhcpOffers++;
-                    log('DHCP Discover -> Offer (XID=0x' + ((dhcp[4] << 24) | (dhcp[5] << 16) | (dhcp[6] << 8) | dhcp[7]).toString(16).padStart(8, '0') + ')');
+                    const xid = ((dhcp[4] << 24) | (dhcp[5] << 16) | (dhcp[6] << 8) | dhcp[7]) >>> 0;
+                    log('DHCP Discover -> Offer (XID=0x' + xid.toString(16).padStart(8, '0') + ')');
                     replies.push(dhcpReply(dhcp, 2));
                 } else if (mt === 3) { // Request -> Ack (or NAK for the unknown xid)
                     const xid = ((dhcp[4] << 24) | (dhcp[5] << 16) | (dhcp[6] << 8) | dhcp[7]) >>> 0;
