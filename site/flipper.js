@@ -498,7 +498,11 @@ function stepCount(r, n) {
 }
 async function fetchFirst(urls) {
   let lastErr = null;
+  const seen = new Set();
   for (const u of urls) {
+    const key = typeof location !== 'undefined' ? new URL(u, location.href).href : u;
+    if (seen.has(key)) continue;
+    seen.add(key);
     try {
       const r = await fetch(u);
       if (r.ok) return new Uint8Array(await r.arrayBuffer());
